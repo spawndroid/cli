@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.3.0
+      - uses: spawndroid/cli@v0.3.1
         id: spawndroid
         with:
           api-key: ${{ secrets.SPAWNDROID_API_KEY }}
@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.3.0
+      - uses: spawndroid/cli@v0.3.1
         with: { api-key: "${{ secrets.SPAWNDROID_API_KEY }}", app: "app/build/outputs/apk/debug/*.apk" }
 ```
 

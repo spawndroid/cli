@@ -100,8 +100,8 @@ export function firstErrorBlock(lines) {
   return block;
 }
 
-/** The matrix leg as words ("anr", "android-14 · tablet"), or null outside a matrix. */
-export function matrixLabel(json) {
+/** The matrix leg's plain values as [key, value] pairs, or null outside a matrix. */
+function matrixEntries(json) {
   let matrix;
   try {
     matrix = JSON.parse(json ?? "null");
@@ -109,10 +109,31 @@ export function matrixLabel(json) {
     return null;
   }
   if (!matrix || typeof matrix !== "object" || Array.isArray(matrix)) return null;
-  const values = Object.values(matrix)
-    .filter((v) => ["string", "number", "boolean"].includes(typeof v))
-    .map(String);
-  return values.length ? values.join(" · ") : null;
+  const entries = Object.entries(matrix)
+    .filter(([, v]) => ["string", "number", "boolean"].includes(typeof v))
+    .map(([k, v]) => [k, String(v)]);
+  return entries.length ? entries : null;
+}
+
+/**
+ * The matrix leg's identity for the section key: its raw values. Unchanged
+ * since 0.3.0, so a rerun updates that comment's sections in place.
+ */
+export function matrixKey(json) {
+  return matrixEntries(json)?.map(([, v]) => v).join(" · ") ?? null;
+}
+
+/**
+ * The matrix leg as words for the headline. A value that reads on its own
+ * ("anr", "faultlab-crash.apk") stays bare; a number or a flag means nothing
+ * without its key, so it is named: "dup 2", "minify true".
+ */
+export function matrixLabel(json) {
+  return (
+    matrixEntries(json)
+      ?.map(([k, v]) => (/[a-z]/i.test(v) && v !== "true" && v !== "false" ? v : `${k} ${v}`))
+      .join(" · ") ?? null
+  );
 }
 
 const FORK_NOTE =
@@ -141,10 +162,11 @@ export async function runPrBot({
   // What tells this job's run from the others' in one comment: the label the
   // workflow gave, else the matrix leg. The job id is always in the key, so
   // two jobs never share a section, but only a label or a leg is shown.
-  const label = env.SPAWNDROID_LABEL?.trim() || matrixLabel(env.SPAWNDROID_MATRIX) || null;
+  const explicit = env.SPAWNDROID_LABEL?.trim() || null;
+  const label = explicit || matrixLabel(env.SPAWNDROID_MATRIX);
   const commit = pr?.headSha ?? env.GITHUB_SHA ?? "";
   const common = {
-    key: sectionKey(env.GITHUB_JOB, label, build, spec.profile),
+    key: sectionKey(env.GITHUB_JOB, explicit || matrixKey(env.SPAWNDROID_MATRIX), build, spec.profile),
     label,
     build,
     device: spec.profile ?? null,
