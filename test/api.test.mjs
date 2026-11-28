@@ -291,3 +291,27 @@ test("reportAttempt posts identifiers once and never throws", async () => {
     await server.close()
   }
 })
+
+test("getLogcat reads the stored log as lines", async () => {
+  const api = await consoleWith({
+    "/api/v1/sessions/sess_1/logcat": [200, { lines: ["a", "b"] }],
+  })
+  try {
+    const client = createApi({ baseUrl: api.baseUrl, apiKey: "k", serverErrorRetryMs: 0 })
+    assert.deepEqual(await client.getLogcat("sess_1"), ["a", "b"])
+  } finally {
+    await api.close()
+  }
+})
+
+test("workspace carries the plan's name for the minutes note", async () => {
+  const api = await consoleWith({
+    "/api/v1/whoami": [200, { workspace: { name: "Acme", slug: "acme" }, planLabel: "Hobby" }],
+  })
+  try {
+    const client = createApi({ baseUrl: api.baseUrl, apiKey: "k", serverErrorRetryMs: 0 })
+    assert.deepEqual(await client.workspace(), { name: "Acme", slug: "acme", planLabel: "Hobby" })
+  } finally {
+    await api.close()
+  }
+})

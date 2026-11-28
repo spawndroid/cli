@@ -225,7 +225,11 @@ export function createApi({
         const body = await request("/api/v1/whoami")
         const ws = body?.workspace
         return typeof ws?.name === "string" && typeof ws?.slug === "string"
-          ? { name: ws.name, slug: ws.slug }
+          ? {
+              name: ws.name,
+              slug: ws.slug,
+              planLabel: typeof body.planLabel === "string" ? body.planLabel : null,
+            }
           : null
       } catch {
         return null
@@ -276,6 +280,14 @@ export function createApi({
 
     async getSession(id) {
       return request(`/api/v1/sessions/${encodeURIComponent(id)}`)
+    },
+
+    /** The run's stored logcat as lines, once it has ended. */
+    async getLogcat(id) {
+      const body = await request(
+        `/api/v1/sessions/${encodeURIComponent(id)}/logcat?format=json`
+      )
+      return Array.isArray(body?.lines) ? body.lines : null
     },
 
     /** `extra`: optional fields for the run, such as the output `summary`. */

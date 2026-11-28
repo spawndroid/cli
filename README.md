@@ -38,6 +38,34 @@ jobs:
 The device is torn down even when the job fails, and the JUnit report,
 logcat and recording stay on the run page.
 
+## Test every pull request
+
+No spec needed: the Action uploads the PR's APK, opens it on a device for 30
+seconds, and keeps one comment on the pull request with the result (Passed,
+Crashed, Not responding or Could not run), a live link, the recording, run time
+and minutes used. [`examples/pr-bot`](./examples/pr-bot/spawndroid.yml):
+
+```yaml
+on: pull_request
+permissions: { contents: read, pull-requests: write }
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./gradlew assembleDebug
+      - uses: spawndroid/cli@v0.2.0
+        with: { api-key: "${{ secrets.SPAWNDROID_API_KEY }}", app: "app/build/outputs/apk/debug/*.apk" }
+```
+
+Add `command:` to run your own suite instead of the smoke test, or `artifact:`
+to test an APK an earlier job uploaded. Pull requests from forks get no
+secrets, so the Action leaves a note in the job summary and passes. "Could not
+run" (no device free, minutes used up) passes with a warning unless
+`fail-on-could-not-run: true`; a build that fails to install fails the job.
+The full guide is at
+[docs.spawndroid.io](https://docs.spawndroid.io/docs/guides/test-every-pr).
+
 ## Install
 
 Node 20 or newer. Nothing to install for a one-off run:
@@ -146,8 +174,9 @@ failed. CI retry logic can key off that instead of re-running real failures.
 
 ## GitHub Actions
 
-Setup is [at the top](#use-it-in-github-actions). The Action installs the CLI, runs `spawndroid run --config spawndroid.yaml`,
-and exposes `session-id`, `run-url` and `result` as step outputs.
+Setup is [at the top](#use-it-in-github-actions). The Action installs the CLI, runs `spawndroid run --config spawndroid.yaml`
+(or `spawndroid run <apk> --comment` with `app` or `artifact`), and exposes
+`session-id`, `run-url`, `result` and `status` as step outputs.
 
 ## Limits
 
