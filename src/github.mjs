@@ -87,7 +87,7 @@ export async function upsertSection({
   section,
   fetchImpl = globalThis.fetch,
   apiUrl = "https://api.github.com",
-  attempts = 5,
+  attempts = 8,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
   random = Math.random,
 }) {
@@ -95,9 +95,8 @@ export async function upsertSection({
   const base = `/repos/${ctx.repository}/issues`;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const found = await botComments(gh, base, ctx.number);
-    let id;
     if (found.length === 0) {
-      id = (await gh("POST", `${base}/${ctx.number}/comments`, { body: mergeSection(null, section) })).id;
+      await gh("POST", `${base}/${ctx.number}/comments`, { body: mergeSection(null, section) });
     } else {
       const [keep, ...extra] = found;
       let body = keep.body;
@@ -108,14 +107,21 @@ export async function upsertSection({
       }
       body = mergeSection(body, section);
       if (body !== keep.body) await gh("PATCH", `${base}/comments/${keep.id}`, { body });
-      for (const other of extra) await gh("DELETE", `${base}/comments/${other.id}`);
-      id = keep.id;
+      for (const other of extra) {
+        // Another job may have folded the same duplicate a moment earlier.
+        await gh("DELETE", `${base}/comments/${other.id}`).catch((error) => {
+          if (error.status !== 404) throw error;
+        });
+      }
     }
-    // Let a concurrent writer land, then check this section survived it.
+    // Let concurrent writers land, then look again. Jobs that each created a
+    // comment at once see duplicates here, and the next pass folds them, so a
+    // job only stops once there is one comment and its section is in it.
     await sleep(500 + Math.floor(random() * 1000));
-    const now = await gh("GET", `${base}/comments/${id}`);
-    const mine = sectionsOf(now?.body).find((s) => s.key === section.key);
-    if (mine && mine.body === section.body && mine.commit === section.commit) return id;
+    const after = await botComments(gh, base, ctx.number);
+    if (after.length !== 1) continue;
+    const mine = sectionsOf(after[0].body).find((s) => s.key === section.key);
+    if (mine && mine.body === section.body && mine.commit === section.commit) return after[0].id;
   }
   throw new GitHubError(409, "another job kept rewriting the pull request comment");
 }

@@ -51,10 +51,16 @@ function plainReason(code) {
 /** The comment's status for a finished `executeRun`, with the console's ended read. */
 export function classify(outcome, ended, mode) {
   if (outcome.exitCode === EXIT_INFRA) {
-    const code = outcome.errorCode ?? null;
+    const code = outcome.errorCode ?? ended?.errorCode ?? null;
     if (MINUTES_CODES.has(code)) return { status: "minutes_out", reason: null, fault: null };
     if (code?.startsWith("INSTALL_") || code?.startsWith("AAB_")) {
-      return { status: "install_failed", reason: null, fault: null };
+      // The console's registry says whose fault it was, as its failure split
+      // does: a wrong-architecture APK is the build's, a host error is not.
+      // Older consoles do not say; then every install failure is the build's.
+      const responsible = ended?.errorResponsible ?? "user";
+      return responsible === "user"
+        ? { status: "install_failed", reason: null, fault: null, errorTitle: ended?.errorTitle ?? null }
+        : { status: "could_not_run", reason: "The device could not install the build.", fault: null };
     }
     return { status: "could_not_run", reason: plainReason(code), fault: null };
   }
@@ -94,6 +100,21 @@ export function firstErrorBlock(lines) {
   return block;
 }
 
+/** The matrix leg as words ("anr", "android-14 · tablet"), or null outside a matrix. */
+export function matrixLabel(json) {
+  let matrix;
+  try {
+    matrix = JSON.parse(json ?? "null");
+  } catch {
+    return null;
+  }
+  if (!matrix || typeof matrix !== "object" || Array.isArray(matrix)) return null;
+  const values = Object.values(matrix)
+    .filter((v) => ["string", "number", "boolean"].includes(typeof v))
+    .map(String);
+  return values.length ? values.join(" · ") : null;
+}
+
 const FORK_NOTE =
   "### Spawndroid\n\nThis pull request comes from a fork, so it can't use this repository's secrets. A maintainer can test it by pushing the branch to this repository.\n";
 
@@ -116,11 +137,16 @@ export async function runPrBot({
   const pr = pullRequestContext(env);
   const token = env.SPAWNDROID_GITHUB_TOKEN || env.GITHUB_TOKEN || "";
   const mode = spec.command?.length ? "command" : "smoke";
-  const label = basename(spec.app);
+  const build = basename(spec.app);
+  // What tells this job's run from the others' in one comment: the label the
+  // workflow gave, else the matrix leg. The job id is always in the key, so
+  // two jobs never share a section, but only a label or a leg is shown.
+  const label = env.SPAWNDROID_LABEL?.trim() || matrixLabel(env.SPAWNDROID_MATRIX) || null;
   const commit = pr?.headSha ?? env.GITHUB_SHA ?? "";
   const common = {
-    key: sectionKey(label, spec.profile),
+    key: sectionKey(env.GITHUB_JOB, label, build, spec.profile),
     label,
+    build,
     device: spec.profile ?? null,
     commit,
     mode,
@@ -160,9 +186,23 @@ export async function runPrBot({
   await comment({ ...common, status: "running" });
   const outcome = appError
     ? { exitCode: EXIT_INFRA, result: "failed", sessionId: null, errorCode: appError }
-    : await executeRunImpl({ spec, specDir, api, env, waitForRunnerSeconds, log });
+    : await executeRunImpl({
+        // The comment shows the screen the run ended on.
+        spec: { ...spec, captureScreen: true },
+        specDir,
+        api,
+        env,
+        waitForRunnerSeconds,
+        log,
+      });
   const ended = outcome.sessionId ? await api.getSession(outcome.sessionId).catch(() => null) : null;
-  const { status, reason, fault } = classify(outcome, ended, mode);
+  const { status, reason, fault, errorTitle = null } = classify(outcome, ended, mode);
+  // A link anyone can open, for a pull request. A private repository gets one
+  // only when the workspace allowed it; otherwise the run page is linked.
+  const publicUrl =
+    pr && outcome.sessionId && api.createPublicLink
+      ? await api.createPublicLink(outcome.sessionId, pr.isPrivate).catch(() => null)
+      : null;
   const logcat =
     fault && outcome.sessionId
       ? firstErrorBlock(await api.getLogcat(outcome.sessionId).catch(() => null))
@@ -174,6 +214,9 @@ export async function runPrBot({
     fault,
     closedOnItsOwn: Boolean(outcome.closedOnItsOwn),
     runUrl: outcome.runUrl ?? null,
+    publicUrl,
+    screenshotUrl: outcome.closed?.screenshotUrl ?? null,
+    errorTitle,
     videoStored: Boolean(outcome.closed?.videoStored),
     durationSeconds: ended?.durationSeconds,
     minutesUsed: ended?.minutesUsed,

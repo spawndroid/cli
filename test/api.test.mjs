@@ -315,3 +315,17 @@ test("workspace carries the plan's name for the minutes note", async () => {
     await api.close()
   }
 })
+
+test("createPublicLink returns the link, or null when the console refuses one", async () => {
+  const ok = await consoleWith({ "/api/v1/sessions/s1/public-link": [201, { url: "https://c/r/run_x" }] })
+  const refused = await consoleWith({ "/api/v1/sessions/s1/public-link": [403, { code: "FORBIDDEN" }] })
+  const old = await consoleWith({})
+  try {
+    const client = (c) => createApi({ baseUrl: c.baseUrl, apiKey: "k", serverErrorRetryMs: 0 })
+    assert.equal(await client(ok).createPublicLink("s1", false), "https://c/r/run_x")
+    assert.equal(await client(refused).createPublicLink("s1", true), null)
+    assert.equal(await client(old).createPublicLink("s1", false), null, "a console without the route")
+  } finally {
+    await Promise.all([ok.close(), refused.close(), old.close()])
+  }
+})

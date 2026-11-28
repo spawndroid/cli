@@ -15,13 +15,20 @@ const FOOTER = "<sub>Updated on every push.</sub>";
 const SECTION = /<!-- spawndroid:section (\S+) (\S+) -->\n([\s\S]*?)\n<!-- \/spawndroid:section -->/g;
 const MAX_LOG_LINES = 40;
 
-/** A section id that is safe inside an HTML comment: the build, then the device. */
-export function sectionKey(label, device) {
+/**
+ * A section id that is safe inside an HTML comment, from the parts that tell
+ * one job's run from another's: the job's label (its matrix leg), the build
+ * and the device. Empty parts are left out.
+ */
+export function sectionKey(...parts) {
   const clean = (value) =>
     String(value)
       .replace(/[^\w.]+/g, "-")
       .replace(/^-+|-+$/g, "");
-  return device ? `${clean(label)}|${clean(device)}` : clean(label);
+  return parts
+    .filter((part) => part != null && String(part).trim() !== "")
+    .map(clean)
+    .join("|");
 }
 
 /** The app's own text, shown as code so it cannot mention people or add markup. */
@@ -57,7 +64,7 @@ const HEADLINES = {
   not_responding: "❌ Not responding",
   failed: "❌ Failed",
   could_not_run: "⚪ Could not run",
-  install_failed: "⚪ Could not run",
+  install_failed: "❌ Failed",
   minutes_out: "⚪ Could not run",
   no_key: "⚪ Could not run",
 };
@@ -89,7 +96,10 @@ function explanation(o) {
     case "could_not_run":
       return `${o.reason ?? "The device could not be started."} This doesn't count as a pass or a fail. Rerun the job.`;
     case "install_failed":
-      return "The build failed to install. Check minSdk and that it includes arm64 libraries.";
+      // The console's own label for the code, so both say the same thing.
+      return o.errorTitle
+        ? `${o.errorTitle}.`
+        : "The build failed to install. Check minSdk and that it includes arm64 libraries.";
     case "minutes_out": {
       const plan = o.planLabel ? ` on ${o.planLabel}` : "";
       return `This month's device minutes${plan} are used up. [Upgrade](${o.upgradeUrl}) or wait for them to reset.`;
@@ -103,9 +113,17 @@ function explanation(o) {
 
 const RAN = new Set(["passed", "crashed", "not_responding", "failed"]);
 
+/** A URL the console signed, safe to put in an attribute. */
+function safeUrl(url) {
+  return typeof url === "string" && /^https:\/\/[^\s"'<>]+$/.test(url) ? url : null;
+}
+
 /** One build on one device, at one commit. */
 export function renderSection(o) {
-  const where = [o.label, o.device ? `on ${o.device}` : null].filter(Boolean).join(" ");
+  const build = o.build && o.build !== o.label ? o.build : null;
+  const where = [o.label, build, o.device ? `on ${o.device}` : null]
+    .filter(Boolean)
+    .join(" · ");
   const lines = [
     `**${HEADLINES[o.status] ?? o.status}** · ${where} · \`${String(o.commit).slice(0, 7)}\``,
     explanation(o),
@@ -121,12 +139,17 @@ export function renderSection(o) {
     }
   }
   if (RAN.has(o.status) && o.runUrl) {
+    // The public link opens without an account; the run page needs one.
     const parts = [
-      o.videoStored ? `[Watch the recording](${o.runUrl})` : `[Open the run](${o.runUrl})`,
+      o.publicUrl ? `[Watch the recording](${o.publicUrl})` : `[Open the run](${o.runUrl})`,
     ];
     if (Number.isFinite(o.durationSeconds)) parts.push(`${duration(o.durationSeconds)} run`);
     if (Number.isFinite(o.minutesUsed)) parts.push(minutes(o.minutesUsed));
     lines.push(parts.join(" · "));
+  }
+  const screen = safeUrl(o.screenshotUrl);
+  if (screen) {
+    lines.push("", `<img src="${screen}" alt="The screen the run ended on" width="240">`);
   }
   if (o.logcat?.length) {
     const log = o.logcat
@@ -147,6 +170,9 @@ export function renderSection(o) {
   return lines.join("\n");
 }
 
+const HISTORY = /<!-- spawndroid:earlier -->\n([\s\S]*?)\n<!-- \/spawndroid:earlier -->/;
+const MAX_HISTORY = 10;
+
 function parse(body) {
   const sections = [];
   if (!body) return sections;
@@ -156,24 +182,44 @@ function parse(body) {
   return sections;
 }
 
-function render(sections) {
+function parseHistory(body) {
+  const block = body ? HISTORY.exec(body) : null;
+  return block ? block[1].split("\n").filter((line) => line.startsWith("- ")) : [];
+}
+
+/** An older push in one line: its headline, then the link to its run. */
+function historyLine(section) {
+  const [headline] = section.body.split("\n");
+  const link = /\[(?:Watch the recording|Open the run)\]\([^)]+\)/.exec(section.body)?.[0];
+  return `- ${headline}${link ? ` · ${link}` : ""}`;
+}
+
+function render(sections, history) {
   const parts = sections.map(
     (s) => `<!-- spawndroid:section ${s.key} ${s.commit} -->\n${s.body}\n<!-- /spawndroid:section -->`,
   );
-  return [HEADER, ...parts, FOOTER].join("\n\n");
+  const earlier = history.length
+    ? [
+        `<details><summary>Earlier pushes</summary>\n\n<!-- spawndroid:earlier -->\n${history.join("\n")}\n<!-- /spawndroid:earlier -->\n\n</details>`,
+      ]
+    : [];
+  return [HEADER, ...parts, ...earlier, FOOTER].join("\n\n");
 }
 
 /**
  * The comment with one section put in: it replaces the section with the same
- * key, and drops sections from other commits, so the comment only ever shows
- * the newest push.
+ * key. Sections from other commits fold into the collapsed "Earlier pushes"
+ * list, newest first, so the comment's body is always the newest push.
  */
 export function mergeSection(existing, section) {
-  const kept = parse(existing).filter((s) => s.commit === section.commit);
+  const all = parse(existing);
+  const kept = all.filter((s) => s.commit === section.commit);
+  const older = all.filter((s) => s.commit !== section.commit).map(historyLine);
+  const history = [...new Set([...older, ...parseHistory(existing)])].slice(0, MAX_HISTORY);
   const at = kept.findIndex((s) => s.key === section.key);
   if (at >= 0) kept[at] = section;
   else kept.push(section);
-  return render(kept);
+  return render(kept, history);
 }
 
 /** Every section of a comment, for folding duplicate comments into one. */

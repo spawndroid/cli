@@ -278,7 +278,12 @@ export async function executeRun({
     if (!sessionId || ended) return;
     ended = true;
     try {
-      closed = (await api.endSession(sessionId, result, extra)) ?? null;
+      closed =
+        (await api.endSession(sessionId, result, {
+          ...extra,
+          // The PR bot's comment shows the screen the run ended on.
+          ...(spec.captureScreen ? { captureScreen: true } : {}),
+        })) ?? null;
     } catch (error) {
       log(`warning: could not close session ${sessionId}: ${error.message}`);
     }

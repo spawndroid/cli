@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { pullRequestContext, upsertSection } from "../src/github.mjs";
-import { COMMENT_MARKER } from "../src/pr-comment.mjs";
+import { COMMENT_MARKER, sectionsOf } from "../src/pr-comment.mjs";
 
 function eventFile(event) {
   const dir = mkdtempSync(join(tmpdir(), "spawndroid-gh-"));
@@ -160,4 +160,29 @@ test("a token that cannot write says why instead of failing the job", async () =
     upsertSection({ ctx, token: "t", section: section("k", "x"), fetchImpl, ...quick }),
     /pull-requests: write/,
   );
+});
+
+test("three matrix jobs that share a file name, writing at once, leave one comment with three sections", async () => {
+  const gh = fakeGitHub();
+  // Real interleaving: every call yields, and each job waits a different time.
+  const slowFetch = async (url, init) => {
+    await new Promise((done) => setTimeout(done, Math.random() * 5));
+    return gh.fetchImpl(url, init);
+  };
+  const job = (leg, i) =>
+    upsertSection({
+      ctx,
+      token: "t",
+      section: section(`${leg}|app.apk`, `**✅ Passed** · ${leg} · app.apk`),
+      fetchImpl: slowFetch,
+      sleep: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 20) + i * 3)),
+      random: Math.random,
+    });
+  for (let round = 0; round < 5; round++) {
+    gh.state.comments = [];
+    await Promise.all(["crash", "anr", "x86only"].map(job));
+    assert.equal(gh.state.comments.length, 1, `round ${round}: one comment`);
+    const keys = sectionsOf(gh.state.comments[0].body).map((s) => s.key).sort();
+    assert.deepEqual(keys, ["anr|app.apk", "crash|app.apk", "x86only|app.apk"], `round ${round}`);
+  }
 });

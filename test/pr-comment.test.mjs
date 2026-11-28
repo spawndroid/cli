@@ -6,6 +6,7 @@ import {
   mergeSection,
   renderSection,
   sectionKey,
+  sectionsOf,
 } from "../src/pr-comment.mjs";
 
 const base = {
@@ -16,6 +17,7 @@ const base = {
   smokeSeconds: 30,
   mode: "smoke",
   runUrl: "https://app.spawndroid.io/dashboard/runs/sess_1",
+  publicUrl: "https://app.spawndroid.io/r/run_abc",
   videoStored: true,
   durationSeconds: 41,
   minutesUsed: 1,
@@ -90,7 +92,7 @@ test("the live link, the recording, run time and minutes", () => {
   const out = renderSection({ ...base, status: "passed" });
   assert.match(out, /\[▶ Try it live\]\(https:\/\/app\.spawndroid\.io\/p\/shr_abc\)/);
   assert.match(out, /no account needed/);
-  assert.match(out, /\[Watch the recording\]\(https:\/\/app\.spawndroid\.io\/dashboard\/runs\/sess_1\)/);
+  assert.match(out, /\[Watch the recording\]\(https:\/\/app\.spawndroid\.io\/r\/run_abc\)/);
   assert.match(out, /0:41 run · 1 device minute used/);
 });
 
@@ -102,8 +104,8 @@ test("no live link: a private repo is told how to get one, a public repo that it
   assert.doesNotMatch(pub, /Try it live/);
 });
 
-test("a run with no recording links the run itself", () => {
-  const out = renderSection({ ...base, status: "passed", videoStored: false });
+test("with no public link the run page is linked, which needs an account", () => {
+  const out = renderSection({ ...base, status: "passed", publicUrl: null });
   assert.match(out, /\[Open the run\]/);
   assert.doesNotMatch(out, /Watch the recording/);
 });
@@ -175,7 +177,7 @@ test("one comment, one section per build and device", () => {
   assert.equal(rerun.split(COMMENT_MARKER).length, 2);
 });
 
-test("a new push drops the sections of the older commit", () => {
+test("a new push folds the older commit into Earlier pushes", () => {
   const old = mergeSection(null, {
     key: "shop|tablet",
     commit: "1111111aaaa",
@@ -186,8 +188,57 @@ test("a new push drops the sections of the older commit", () => {
     commit: "2222222bbbb",
     body: renderSection({ ...base, commit: "2222222bbbb", status: "running" }),
   });
-  assert.doesNotMatch(next, /Crashed/);
-  assert.match(next, /Running/);
+  const [current, earlier] = next.split("<details><summary>Earlier pushes</summary>");
+  assert.match(current, /Running/);
+  assert.doesNotMatch(current, /Crashed/);
+  assert.match(earlier, /^- \*\*❌ Crashed\*\*.*`1111111` · \[Watch the recording\]\(https:\/\/app\.spawndroid\.io\/r\/run_abc\)$/m);
+  assert.equal(sectionsOf(next).length, 1, "history lines are not sections");
+});
+
+test("Earlier pushes keeps the newest 10", () => {
+  let body = null;
+  for (let i = 0; i < 14; i++) {
+    const commit = `${String(i).padStart(7, "0")}x`;
+    body = mergeSection(body, { key: "k", commit, body: renderSection({ ...base, commit, status: "passed" }) });
+  }
+  const lines = body.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(lines.length, 10);
+  assert.match(lines[0], /`0000012`/, "newest first");
+});
+
+test("three jobs with the same file name keep three sections", () => {
+  let body = null;
+  for (const leg of ["crash", "anr", "x86only"]) {
+    const key = sectionKey(leg, "app.apk", null);
+    body = mergeSection(body, {
+      key,
+      commit: base.commit,
+      body: renderSection({ ...base, key, label: leg, build: "app.apk", status: "passed" }),
+    });
+  }
+  assert.deepEqual(
+    sectionsOf(body).map((s) => s.key),
+    ["crash|app.apk", "anr|app.apk", "x86only|app.apk"],
+  );
+  assert.match(body, /\*\*✅ Passed\*\* · anr · app\.apk · `abc1234`/);
+});
+
+test("the final screen is shown, and only from a signed https URL", () => {
+  const shot = "https://app.spawndroid.io/api/run-screens/abc/def";
+  assert.match(
+    renderSection({ ...base, status: "passed", screenshotUrl: shot }),
+    new RegExp(`<img src="${shot}" alt="The screen the run ended on" width="240">`),
+  );
+  for (const bad of ['https://x/"onerror="y', "javascript:alert(1)", "http://plain"]) {
+    assert.doesNotMatch(renderSection({ ...base, status: "passed", screenshotUrl: bad }), /<img/);
+  }
+});
+
+test("a wrong-architecture build is Failed, in the console's words", () => {
+  const out = renderSection({ ...base, status: "install_failed", errorTitle: "Install failed: no arm64 libraries" });
+  assert.match(out, /\*\*❌ Failed\*\*/);
+  assert.match(out, /Install failed: no arm64 libraries\./);
+  assert.doesNotMatch(out, /Could not run/);
 });
 
 test("merging is stable: the same section twice changes nothing", () => {
@@ -199,4 +250,5 @@ test("merging is stable: the same section twice changes nothing", () => {
 test("section keys are safe inside an HTML comment", () => {
   assert.equal(sectionKey("My App --> x", "android-14-phone"), "My-App-x|android-14-phone");
   assert.equal(sectionKey("app-debug.apk", null), "app-debug.apk");
+  assert.equal(sectionKey("", "app.apk", undefined), "app.apk");
 });

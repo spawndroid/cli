@@ -199,3 +199,88 @@ test("a crash carries the first error block", async () => {
   assert.equal(out.status, "crashed");
   assert.match(h.sections.at(-1).body, /First error in the log[\s\S]*FATAL EXCEPTION/);
 });
+
+import { matrixLabel } from "../src/pr-bot.mjs";
+
+test("the matrix leg names the section, outside a matrix nothing does", () => {
+  assert.equal(matrixLabel('{"variant":"anr"}'), "anr");
+  assert.equal(matrixLabel('{"api":34,"form":"tablet"}'), "34 · tablet");
+  assert.equal(matrixLabel("null"), null);
+  assert.equal(matrixLabel(""), null);
+  assert.equal(matrixLabel(undefined), null);
+  assert.equal(matrixLabel('{"include":[{"a":1}]}'), null, "nested values are not a name");
+});
+
+test("a wrong-architecture APK is Failed; an install the host broke could not run", () => {
+  const infra = { exitCode: 2, result: "failed", errorCode: "INSTALL_NO_MATCHING_ABI", sessionId: "s" };
+  assert.deepEqual(
+    classify(infra, { errorResponsible: "user", errorTitle: "Install failed: no arm64 libraries" }, "smoke"),
+    { status: "install_failed", reason: null, fault: null, errorTitle: "Install failed: no arm64 libraries" },
+  );
+  const host = classify({ ...infra, errorCode: "INSTALL_HOST_ERROR" }, { errorResponsible: "platform" }, "smoke");
+  assert.equal(host.status, "could_not_run");
+  assert.equal(host.reason, "The device could not install the build.");
+});
+
+function botWith({ env, api = {}, outcome, legEnv = {} }) {
+  const sections = [];
+  const specs = [];
+  return {
+    sections,
+    specs,
+    go: () =>
+      runPrBot({
+        spec: { app: "app.apk", profile: null, smoke: 30, command: [] },
+        specDir: "/repo",
+        env: { ...env, SPAWNDROID_GITHUB_TOKEN: "gh", GITHUB_JOB: "device", ...legEnv },
+        apiKey: "k",
+        baseUrl: "https://c",
+        api: { getSession: async () => ({ fault: null }), getLogcat: async () => [], ...api },
+        executeRunImpl: async ({ spec }) => {
+          specs.push(spec);
+          return outcome ?? { exitCode: 0, result: "passed", sessionId: "s", runUrl: "https://c/dashboard/runs/s", closed: { screenshotUrl: "https://c/api/run-screens/a/b" } };
+        },
+        upsert: async ({ section }) => sections.push(section),
+        writeSummary: async () => {},
+        notice: () => {},
+        log: () => {},
+      }),
+  };
+}
+
+test("matrix legs that share a file name get their own sections", async () => {
+  const keys = [];
+  for (const variant of ["crash", "anr", "x86only"]) {
+    const bot = botWith({ env: prEvent(), legEnv: { SPAWNDROID_MATRIX: JSON.stringify({ variant }) } });
+    await bot.go();
+    keys.push(bot.sections.at(-1).key);
+    assert.match(bot.sections.at(-1).body, new RegExp(`· ${variant} · app\\.apk ·`));
+  }
+  assert.deepEqual(keys, ["device|crash|app.apk", "device|anr|app.apk", "device|x86only|app.apk"]);
+});
+
+test("an explicit label wins over the matrix leg", async () => {
+  const bot = botWith({ env: prEvent(), legEnv: { SPAWNDROID_LABEL: "Phone, API 34", SPAWNDROID_MATRIX: '{"variant":"anr"}' } });
+  await bot.go();
+  assert.equal(bot.sections.at(-1).key, "device|Phone-API-34|app.apk");
+});
+
+test("the recording link is public, and the final screen is asked for and shown", async () => {
+  const asked = [];
+  const bot = botWith({
+    env: prEvent(),
+    api: { createPublicLink: async (id, priv) => (asked.push([id, priv]), "https://c/r/run_x") },
+  });
+  await bot.go();
+  assert.deepEqual(asked, [["s", true]], "the repo's privacy goes with it");
+  assert.equal(bot.specs[0].captureScreen, true);
+  const body = bot.sections.at(-1).body;
+  assert.match(body, /\[Watch the recording\]\(https:\/\/c\/r\/run_x\)/);
+  assert.match(body, /<img src="https:\/\/c\/api\/run-screens\/a\/b"/);
+});
+
+test("a refused public link falls back to the run page", async () => {
+  const bot = botWith({ env: prEvent(), api: { createPublicLink: async () => null } });
+  await bot.go();
+  assert.match(bot.sections.at(-1).body, /\[Open the run\]\(https:\/\/c\/dashboard\/runs\/s\)/);
+});

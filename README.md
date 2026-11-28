@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.2.0
+      - uses: spawndroid/cli@v0.3.0
         id: spawndroid
         with:
           api-key: ${{ secrets.SPAWNDROID_API_KEY }}
@@ -54,12 +54,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.2.0
+      - uses: spawndroid/cli@v0.3.0
         with: { api-key: "${{ secrets.SPAWNDROID_API_KEY }}", app: "app/build/outputs/apk/debug/*.apk" }
 ```
 
 Add `command:` to run your own suite instead of the smoke test, or `artifact:`
-to test an APK an earlier job uploaded. Pull requests from forks get no
+to test an APK an earlier job uploaded. Matrix jobs get one section each in the
+same comment, named after the matrix leg (or set `label:`). The comment shows
+the screen the run ended on, and "Watch the recording" opens without an
+account for 30 days (for a private repository, once a workspace admin allows
+it in Settings, Workspace). Older pushes fold into "Earlier pushes". The smoke
+test taps the app 8 seconds before the end, so a hung main thread reads as
+Not responding. Pull requests from forks get no
 secrets, so the Action leaves a note in the job summary and passes. "Could not
 run" (no device free, minutes used up) passes with a warning unless
 `fail-on-could-not-run: true`; a build that fails to install fails the job.
