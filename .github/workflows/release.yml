@@ -1,8 +1,7 @@
 name: release
 
 # Publishes whenever main carries a version that npm does not have yet, so a
-# release is: bump `version` in package.json (and the default in action.yml),
-# merge to main. The matching `v<version>` tag is created after a successful
+# release is: bump `version` in package.json, merge to main. The matching `v<version>` tag is created after a successful
 # publish, which is what `uses: spawndroid/cli@v<version>` resolves.
 on:
   push:
@@ -43,12 +42,14 @@ jobs:
             echo "spawndroid@$version is new; publishing."
           fi
 
-      - name: The action defaults to this version
+      # The tag must run the code it was cut from: the Action runs its own
+      # copy of the CLI unless a workflow pins a published version.
+      - name: The action runs its own CLI by default
         if: steps.version.outputs.published == 'false'
         run: |
           default=$(sed -n '/^  version:/,/default:/s/.*default: "\(.*\)"/\1/p' action.yml)
-          if [ "$default" != "${{ steps.version.outputs.version }}" ]; then
-            echo "::error file=action.yml::action.yml defaults to $default, package.json is ${{ steps.version.outputs.version }}"
+          if [ -n "$default" ]; then
+            echo "::error file=action.yml::action.yml pins version $default; leave the default empty so v${{ steps.version.outputs.version }} runs its own code"
             exit 1
           fi
 

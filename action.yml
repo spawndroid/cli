@@ -36,6 +36,12 @@ inputs:
   profile:
     description: Device profile id, e.g. `android-14-phone`.
     required: false
+  label:
+    description: >-
+      Names this job's section in the pull request comment, e.g. the device or
+      build variant. Defaults to the matrix leg (e.g. `anr`), so matrix jobs
+      that test files with the same name keep separate sections.
+    required: false
   comment:
     description: Post the result as one comment on the pull request, updated on every push.
     required: false
@@ -63,9 +69,11 @@ inputs:
     required: false
     default: "0"
   version:
-    description: CLI version to run.
+    description: >-
+      A published CLI version to run instead of the one that ships with this
+      Action, e.g. `0.2.0`. Leave empty to run the Action's own copy.
     required: false
-    default: "0.2.0"
+    default: ""
 
 outputs:
   session-id:
@@ -113,7 +121,14 @@ runs:
         if [ -n "$INPUT_COMMAND" ]; then args+=(-- bash -c "$INPUT_COMMAND"); fi
 
         code=0
-        npx --yes "spawndroid@$INPUT_VERSION" "${args[@]}" || code=$?
+        if [ -n "$INPUT_VERSION" ]; then
+          npx --yes "spawndroid@$INPUT_VERSION" "${args[@]}" || code=$?
+        else
+          # The CLI that ships with this ref of the Action, so a branch can be
+          # tested from a workflow before anything is published.
+          npm ci --omit=dev --no-audit --no-fund --silent --prefix "$GITHUB_ACTION_PATH"
+          node "$GITHUB_ACTION_PATH/src/spawndroid.mjs" "${args[@]}" || code=$?
+        fi
 
         # "Could not run" is neither a pass nor a fail, unless asked to be.
         status=$( (grep '^status=' "$GITHUB_OUTPUT" || true) | tail -n 1 | cut -d= -f2)
@@ -132,6 +147,9 @@ runs:
         SPAWNDROID_URL: ${{ inputs.api-url }}
         SPAWNDROID_WAIT_FOR_RUNNER: ${{ inputs.wait-for-runner }}
         SPAWNDROID_GITHUB_TOKEN: ${{ inputs.github-token }}
+        SPAWNDROID_LABEL: ${{ inputs.label }}
+        # The matrix leg, for the comment's section; "null" outside a matrix.
+        SPAWNDROID_MATRIX: ${{ toJSON(matrix) }}
         INPUT_APP: ${{ inputs.app }}
         INPUT_ARTIFACT: ${{ inputs.artifact }}
         INPUT_COMMAND: ${{ inputs.command }}

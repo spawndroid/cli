@@ -282,6 +282,28 @@ export function createApi({
       return request(`/api/v1/sessions/${encodeURIComponent(id)}`)
     },
 
+    /**
+     * A read-only link to the run that opens without an account, or null when
+     * the console refuses one (a private repository the workspace has not
+     * allowed) or predates them.
+     */
+    async createPublicLink(id, repoPrivate) {
+      try {
+        const body = await request(
+          `/api/v1/sessions/${encodeURIComponent(id)}/public-link`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ repoPrivate: Boolean(repoPrivate) }),
+          }
+        )
+        return typeof body?.url === "string" ? body.url : null
+      } catch (error) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) return null
+        throw error
+      }
+    },
+
     /** The run's stored logcat as lines, once it has ended. */
     async getLogcat(id) {
       const body = await request(

@@ -10,8 +10,8 @@ import { test } from "node:test";
  * The whole PR bot through the real binary: one fake server plays the
  * console, the device's WebDriver endpoint and GitHub's comments API.
  */
-async function fakeWorld({ crashAfterPolls = null } = {}) {
-  const state = { comments: [], ended: null, polls: 0, crashed: false };
+async function fakeWorld({ crashAfterPolls = null, hangs = false } = {}) {
+  const state = { comments: [], ended: null, polls: 0, crashed: false, tapped: false, endBody: null };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const chunks = [];
@@ -24,7 +24,11 @@ async function fakeWorld({ crashAfterPolls = null } = {}) {
     };
     const root = `http://127.0.0.1:${server.address().port}`;
     const p = url.pathname;
-    const fault = { kind: "crash", title: "The app crashed", summary: "IllegalStateException: boom", exception: "java.lang.IllegalStateException: boom", frame: "com.shop.Main.onCreate(Main.kt:9)", count: 1 };
+    const fault =
+      hangs && state.tapped
+        ? { kind: "anr", title: "The app stopped responding", summary: "The app stopped responding to touch for 5 seconds", exception: "Input dispatching timed out", frame: null, count: 1 }
+        : { kind: "crash", title: "The app crashed", summary: "IllegalStateException: boom", exception: "java.lang.IllegalStateException: boom", frame: "com.shop.Main.onCreate(Main.kt:9)", count: 1 };
+    const faulted = state.crashed || (hangs && state.tapped);
     // Console
     if (p === "/api/v1/whoami") return send(200, { workspace: { name: "Acme", slug: "acme" }, planLabel: "Hobby" });
     if (p === "/api/apps/presign") return send(200, { url: `${root}/put`, key: "k1" });
@@ -32,12 +36,16 @@ async function fakeWorld({ crashAfterPolls = null } = {}) {
     if (p === "/api/apps") return send(201, { app: { slug: "shop", package: "com.shop" }, build: { versionCode: 3 } });
     if (p === "/api/v1/sessions" && req.method === "POST") return send(201, { sessionId: "sess_1", state: "creating", app: { package: "com.shop" } });
     if (p === "/api/v1/sessions/sess_1" && req.method === "GET") {
-      if (state.ended) return send(200, { state: "stopped", result: state.ended, fault: state.crashed ? fault : null, durationSeconds: 19, minutesUsed: 1, previewUrl: null });
-      return send(200, { state: "ready", webdriverUrl: `${root}/wd/hub`, device: { serial: "emulator-5554" }, package: "com.shop", fault: state.crashed ? fault : null });
+      if (state.ended) return send(200, { state: "stopped", result: state.ended, fault: faulted ? fault : null, durationSeconds: 19, minutesUsed: 1, previewUrl: null });
+      return send(200, { state: "ready", webdriverUrl: `${root}/wd/hub`, device: { serial: "emulator-5554" }, package: "com.shop", fault: faulted ? fault : null });
     }
     if (p === "/api/v1/sessions/sess_1" && req.method === "DELETE") {
       state.ended = body.result;
-      return send(200, { ok: true, result: body.result, logcatStored: true, videoStored: true });
+      state.endBody = body;
+      return send(200, { ok: true, result: body.result, logcatStored: true, videoStored: true, screenshotUrl: `https://console.example/api/run-screens/r/s` });
+    }
+    if (p === "/api/v1/sessions/sess_1/public-link" && req.method === "POST") {
+      return send(201, { url: "https://console.example/r/run_public", expiresAt: "2026-12-28T00:00:00.000Z" });
     }
     if (p === "/api/v1/sessions/sess_1/logcat") return send(200, { lines: ["11-28 10:00:01.000  42  42 E AndroidRuntime: FATAL EXCEPTION: main"] });
     // WebDriver
@@ -46,6 +54,12 @@ async function fakeWorld({ crashAfterPolls = null } = {}) {
       state.polls += 1;
       if (crashAfterPolls && state.polls >= crashAfterPolls) state.crashed = true;
       return send(200, { value: state.crashed ? 1 : 4 });
+    }
+    if (p === "/wd/hub/session/wd1/appium/settings") return send(200, { value: null });
+    if (p === "/wd/hub/session/wd1/window/rect") return send(200, { value: { width: 1080, height: 2400 } });
+    if (p === "/wd/hub/session/wd1/actions") {
+      state.tapped = true;
+      return send(200, { value: null });
     }
     if (p === "/wd/hub/session/wd1") return send(200, { value: null });
     // GitHub
@@ -113,6 +127,9 @@ test("a healthy build: one comment that says Passed", { timeout: 60_000 }, async
     assert.match(world.state.comments[0].body, /✅ Passed/);
     assert.match(world.state.comments[0].body, /stayed running for 10 seconds/);
     assert.match(world.state.comments[0].body, /0:19 run · 1 device minute used/);
+    assert.match(world.state.comments[0].body, /\[Watch the recording\]\(https:\/\/console\.example\/r\/run_public\)/);
+    assert.match(world.state.comments[0].body, /<img src="https:\/\/console\.example\/api\/run-screens\/r\/s"/);
+    assert.equal(world.state.endBody.captureScreen, true);
     assert.match(out.summary, /✅ Passed/);
   } finally {
     world.close();
@@ -131,6 +148,20 @@ test("a build that crashes: the same comment says Crashed with the first error",
     assert.match(body, /The app crashed: `IllegalStateException: boom`/);
     assert.match(body, /First error in the log[\s\S]*FATAL EXCEPTION/);
     assert.equal(world.state.ended, "failed");
+  } finally {
+    world.close();
+  }
+});
+
+test("a build whose main thread hangs: the taps make it Not responding", { timeout: 90_000 }, async () => {
+  const world = await fakeWorld({ hangs: true });
+  try {
+    const out = await runCli(world.root, ["--comment", "--smoke", "10"]);
+    assert.equal(out.code, 1, out.stderr);
+    assert.match(out.outputs, /status=not-responding/);
+    assert.ok(world.state.tapped, "the smoke test tapped");
+    assert.match(world.state.comments[0].body, /❌ Not responding/);
+    assert.match(world.state.comments[0].body, /The app stopped responding to touch for 5 seconds\./);
   } finally {
     world.close();
   }

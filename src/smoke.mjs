@@ -17,14 +17,25 @@ const FAULT_EVERY = 3;
 const SETTLE_MS = 3_000;
 /** queryAppState: 0 not installed, 1 not running, 3 background, 4 foreground. */
 const RUNNING = new Set([2, 3, 4]);
+/**
+ * Android declares an ANR only when input waits on a hung main thread for
+ * 5 s, and a smoke test sends none. So it taps this long before the end, and
+ * keeps watching until WATCH_AFTER_TAP_MS after the taps.
+ */
+const TAP_BEFORE_END_MS = 8_000;
+const WATCH_AFTER_TAP_MS = 7_000;
+/** A tap on a hung app must not hold the run up. */
+const TAP_TIMEOUT_MS = 10_000;
+const KEYCODE_DPAD_CENTER = 23;
 
-async function wd(fetchImpl, url, method, body) {
+async function wd(fetchImpl, url, method, body, timeoutMs = null) {
   let response;
   try {
     response = await fetchImpl(url, {
       method,
       headers: { "Content-Type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch (error) {
     return { ok: false, message: error?.message ?? "network error" };
@@ -65,6 +76,8 @@ export async function runSmoke({
         "appium:autoGrantPermissions": true,
         "appium:noReset": true,
         "appium:newCommandTimeout": seconds + 60,
+        // Taps must reach a hung app, not wait for it to go idle.
+        "appium:waitForIdleTimeout": 0,
       },
     },
   });
@@ -79,16 +92,68 @@ export async function runSmoke({
     });
   }
   const wdId = created.value?.sessionId;
-  const end = () => wd(fetchImpl, `${hub}/session/${wdId}`, "DELETE");
+  const session = `${hub}/session/${wdId}`;
+  const end = () => wd(fetchImpl, session, "DELETE");
+  // Older UiAutomator2 drivers take it only as a setting.
+  await wd(fetchImpl, `${session}/appium/settings`, "POST", { settings: { waitForIdleTimeout: 0 } }, TAP_TIMEOUT_MS);
+
+  /** Two taps at the centre of the screen, else one key press; never fails the run. */
+  const poke = async () => {
+    const rect = await wd(fetchImpl, `${session}/window/rect`, "GET", null, TAP_TIMEOUT_MS);
+    const x = Math.round((rect.value?.width ?? 1080) / 2);
+    const y = Math.round((rect.value?.height ?? 2400) / 2);
+    let sent = 0;
+    for (let i = 0; i < 2; i++) {
+      const tap = await wd(
+        fetchImpl,
+        `${session}/actions`,
+        "POST",
+        {
+          actions: [
+            {
+              type: "pointer",
+              id: "finger",
+              parameters: { pointerType: "touch" },
+              actions: [
+                { type: "pointerMove", duration: 0, x, y },
+                { type: "pointerDown", button: 0 },
+                { type: "pause", duration: 60 },
+                { type: "pointerUp", button: 0 },
+              ],
+            },
+          ],
+        },
+        TAP_TIMEOUT_MS,
+      );
+      if (tap.ok) sent += 1;
+      if (i === 0) await sleep(500);
+    }
+    if (sent === 0) {
+      await wd(
+        fetchImpl,
+        `${session}/execute/sync`,
+        "POST",
+        { script: "mobile: pressKey", args: [{ keycode: KEYCODE_DPAD_CENTER }] },
+        TAP_TIMEOUT_MS,
+      );
+    }
+    log("smoke test: tapped the app to check it responds");
+  };
 
   try {
-    const deadline = now() + seconds * 1000;
+    let deadline = now() + seconds * 1000;
+    let tapped = false;
     let polls = 0;
     let misses = 0;
     while (now() < deadline) {
+      if (!tapped && now() >= deadline - TAP_BEFORE_END_MS) {
+        tapped = true;
+        await poke();
+        deadline = Math.max(deadline, now() + WATCH_AFTER_TAP_MS);
+      }
       await sleep(POLL_MS);
       polls += 1;
-      const state = await wd(fetchImpl, `${hub}/session/${wdId}/execute/sync`, "POST", {
+      const state = await wd(fetchImpl, `${session}/execute/sync`, "POST", {
         script: "mobile: queryAppState",
         args: [{ appId: pkg }],
       });
