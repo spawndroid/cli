@@ -13,6 +13,8 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
 
 import { DEVICE_FILE_MAX_BYTES } from "./config.mjs";
+import { InfraError } from "./errors.mjs";
+import { runSmoke } from "./smoke.mjs";
 import { collectReports, mergeJUnit } from "./reports.mjs";
 import { lastErrorLine, outputTail, parseTestSummary } from "./summary.mjs";
 
@@ -20,31 +22,7 @@ export const EXIT_PASSED = 0;
 export const EXIT_TESTS_FAILED = 1;
 export const EXIT_INFRA = 2;
 
-export class InfraError extends Error {
-  constructor(
-    message,
-    {
-      code = null,
-      phase = null,
-      hint = null,
-      status = null,
-      requestId = null,
-      attemptPhase = null,
-    } = {},
-  ) {
-    super(message);
-    this.name = "InfraError";
-    this.code = code;
-    this.phase = phase;
-    this.hint = hint;
-    /** HTTP status of the API call that failed, when one did. */
-    this.status = status;
-    /** The console's id for that request, to quote to support. */
-    this.requestId = requestId;
-    /** upload | register | start: where a run without a session stopped. */
-    this.attemptPhase = attemptPhase;
-  }
-}
+export { InfraError };
 
 /** The plan's parallel-runner limit: every runner is busy in this workspace. */
 const RUNNER_LIMIT_CODES = new Set(["PLAN_RUNNER_LIMIT", "concurrency"]);
@@ -287,6 +265,8 @@ export async function executeRun({
   let sessionId = null;
   let workspace = null;
   let ended = false;
+  /** The console's answer to the close: whether the logcat and video were kept. */
+  let closed = null;
   // Which step a failure after the session exists stopped at, for the run
   // page's explanation: waiting for the device, pushing fixtures, or the
   // test command itself.
@@ -298,7 +278,7 @@ export async function executeRun({
     if (!sessionId || ended) return;
     ended = true;
     try {
-      await api.endSession(sessionId, result, extra);
+      closed = (await api.endSession(sessionId, result, extra)) ?? null;
     } catch (error) {
       log(`warning: could not close session ${sessionId}: ${error.message}`);
     }
@@ -362,6 +342,43 @@ export async function executeRun({
       specDir,
       log,
     });
+
+    if (spec.smoke && !spec.command?.length) {
+      stage = "command";
+      const smoke = await runSmoke({
+        view,
+        createView: started,
+        sessionId,
+        seconds: spec.smoke,
+        api,
+        sleep,
+        now,
+        log,
+      });
+      await teardown(smoke.result, {
+        command: {
+          stage: "command",
+          exitCode: null,
+          signal: null,
+          lastErrorLine:
+            smoke.result === "passed"
+              ? null
+              : smoke.closedOnItsOwn
+                ? "The app closed on its own."
+                : "The app crashed or stopped responding.",
+        },
+      });
+      return {
+        exitCode: smoke.result === "passed" ? EXIT_PASSED : EXIT_TESTS_FAILED,
+        sessionId,
+        result: smoke.result,
+        runUrl: runUrl(sessionId),
+        workspace,
+        closedOnItsOwn: smoke.closedOnItsOwn,
+        closed,
+        errorCode: null,
+      };
+    }
 
     // Reports written from here on belong to this run; older ones are stale.
     stage = "command";
@@ -435,7 +452,9 @@ export async function executeRun({
       sessionId,
       result,
       runUrl: runUrl(sessionId),
-        workspace,
+      workspace,
+      closed,
+      errorCode: null,
     };
   } catch (error) {
     const infra = toInfra(error);
@@ -460,7 +479,9 @@ export async function executeRun({
       sessionId,
       result: "failed",
       runUrl: runUrl(sessionId),
-        workspace,
+      workspace,
+      closed,
+      errorCode: infra.code ?? null,
     };
   } finally {
     process.off("SIGINT", forward);

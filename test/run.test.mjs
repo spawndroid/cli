@@ -626,7 +626,7 @@ test("names the workspace the run lands in before it starts", async () => {
       ...fast,
     });
     assert.equal(outcome.exitCode, 0);
-    assert.deepEqual(outcome.workspace, { name: "Acme", slug: "acme" });
+    assert.deepEqual(outcome.workspace, { name: "Acme", slug: "acme", planLabel: null });
     const named = lines.findIndex((line) => line.startsWith("workspace Acme"));
     const session = lines.findIndex((line) => line.startsWith("session "));
     assert.ok(named >= 0, lines.join("\n"));

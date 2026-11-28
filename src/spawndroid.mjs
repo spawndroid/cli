@@ -23,6 +23,8 @@ import {
 } from "./config.mjs"
 import { runInit } from "./init.mjs"
 import { EXIT_INFRA, EXIT_PASSED, executeRun, jobSummary, sessionEnv } from "./run.mjs"
+import { resolveApk } from "./apk.mjs"
+import { runPrBot } from "./pr-bot.mjs"
 
 const API_KEY = process.env.SPAWNDROID_API_KEY?.trim()
 const API_URL = (
@@ -40,6 +42,7 @@ Usage:
   spawndroid check [--config <path>]
   spawndroid run [--config <path>] [--profile <id>] [--timeout <seconds>]
                  [--wait-for-runner <seconds>] [-- <command…>]
+  spawndroid run <app.apk|glob> [--smoke <seconds>] [--comment] [-- <command…>]
   spawndroid upload <app.apk> [--json]
   spawndroid start --app <slug> [--profile <id>] [--json]
   spawndroid wait <sessionId> [--timeout <seconds>] [--json]
@@ -61,6 +64,7 @@ Examples:
   npx spawndroid check
   npx spawndroid run
   npx spawndroid run app-debug.apk -- npx wdio run wdio.conf.js
+  npx spawndroid run app-debug.apk --comment     # smoke test, result on the PR
 `
 
 function fail(message, code = EXIT_INFRA) {
@@ -85,11 +89,13 @@ function specPathOf(values) {
   return resolve(values.config ?? process.env.SPAWNDROID_CONFIG ?? SPEC_FILE)
 }
 
-async function writeGitHubOutputs({ sessionId, result, runUrl }) {
+async function writeGitHubOutputs({ sessionId, result, runUrl, status }) {
   const file = process.env.GITHUB_OUTPUT
-  if (!file || !sessionId) return
-  const lines = [`session-id=${sessionId}`, `result=${result}`]
+  if (!file) return
+  const lines = status ? [`status=${status.replaceAll("_", "-")}`] : []
+  if (sessionId) lines.push(`session-id=${sessionId}`, `result=${result}`)
   if (runUrl) lines.push(`run-url=${runUrl}`)
+  if (lines.length === 0) return
   await appendFile(file, `${lines.join("\n")}\n`)
 }
 
@@ -189,9 +195,15 @@ async function main() {
       profile: { type: "string" },
       timeout: { type: "string" },
       "wait-for-runner": { type: "string" },
+      smoke: { type: "string" },
+      comment: { type: "boolean", default: false },
     })
     if (!parsed.ok) return fail(parsed.error.message)
     const { values, positionals } = parsed.value
+    const smoke = values.smoke === undefined ? 30 : Number(values.smoke)
+    if (!Number.isInteger(smoke) || smoke < 10 || smoke > 300) {
+      return fail("--smoke must be whole seconds between 10 and 300")
+    }
     const waitForRunner =
       values["wait-for-runner"] ?? process.env.SPAWNDROID_WAIT_FOR_RUNNER?.trim() ?? ""
     const waitForRunnerSeconds = waitForRunner === "" ? 0 : Number(waitForRunner)
@@ -201,21 +213,24 @@ async function main() {
 
     let spec
     let specDir
+    let appError = null
     if (positionals.length > 0) {
       const timeout = values.timeout ? Number(values.timeout) : DEFAULT_TIMEOUT_SECONDS
+      const apk = await resolveApk(positionals[0], process.cwd())
+      if (apk.error && !values.comment) return fail(apk.message)
+      appError = apk.error ?? null
       spec = {
         version: 1,
-        app: positionals[0],
+        app: apk.path ?? positionals[0],
         profile: values.profile ?? null,
         command: commandArgs,
+        // No command: open the app and check it stays up.
+        smoke: commandArgs.length === 0 ? smoke : null,
         fixtures: [],
         report: null,
         timeout,
       }
       specDir = process.cwd()
-      if (commandArgs.length === 0) {
-        return fail("run <app.apk> requires a command after --")
-      }
     } else {
       const specPath = specPathOf(values)
       spec = loadSpec(specPath)
@@ -223,6 +238,25 @@ async function main() {
       if (values.profile) spec.profile = values.profile
       if (values.timeout) spec.timeout = Number(values.timeout)
       if (commandArgs.length > 0) spec.command = commandArgs
+    }
+
+    if (values.comment) {
+      const outcome = await runPrBot({
+        spec,
+        specDir,
+        apiKey: API_KEY,
+        baseUrl: API_URL,
+        api: API_KEY ? api() : null,
+        waitForRunnerSeconds,
+        appError,
+        writeSummary: async (text) => {
+          const file = process.env.GITHUB_STEP_SUMMARY
+          if (file) await appendFile(file, text)
+        },
+      })
+      await writeGitHubOutputs(outcome)
+      if (outcome.runUrl) console.error(`run: ${outcome.runUrl}`)
+      return outcome.exitCode
     }
 
     const outcome = await executeRun({ spec, specDir, api: api(), waitForRunnerSeconds })

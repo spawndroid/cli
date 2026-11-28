@@ -1,6 +1,7 @@
 name: Spawndroid Android tests
 description: >-
-  Run Android tests on hosted devices using spawndroid.yaml, with automatic setup, JUnit reports, and cleanup on failure.
+  Test every pull request's APK on a real Android device: a smoke test or your
+  Appium suite, with the result, a live link and the recording in one PR comment.
 author: Spawndroid
 
 branding:
@@ -9,10 +10,48 @@ branding:
 
 inputs:
   api-key:
-    description: Spawndroid API key with the `upload` scope. Store it as a secret.
-    required: true
+    description: >-
+      Spawndroid API key with the `upload` scope. Store it as the
+      SPAWNDROID_API_KEY secret. Pull requests from forks get no secrets; the
+      Action then leaves a note instead of failing.
+    required: false
+  app:
+    description: >-
+      Path or glob of the APK to test, e.g. app/build/outputs/apk/debug/*.apk.
+      With `app` or `artifact` no spawndroid.yaml is needed.
+    required: false
+  artifact:
+    description: Name of a workflow artifact that holds the APK, uploaded by an earlier job.
+    required: false
+  command:
+    description: >-
+      Your test command, e.g. `npx wdio run wdio.conf.js`. It receives
+      SPAWNDROID_WD_URL and the other session variables. Omit it for the
+      built-in smoke test: open the app and check it stays up.
+    required: false
+  smoke-seconds:
+    description: How long the smoke test keeps the app open, 10 to 300 seconds.
+    required: false
+    default: "30"
+  profile:
+    description: Device profile id, e.g. `android-14-phone`.
+    required: false
+  comment:
+    description: Post the result as one comment on the pull request, updated on every push.
+    required: false
+    default: "true"
+  github-token:
+    description: "Token for the comment. Needs `pull-requests: write`."
+    required: false
+    default: ${{ github.token }}
+  fail-on-could-not-run:
+    description: >-
+      Fail the job when the run could not happen (no device free, minutes used
+      up). A build that fails to install always fails the job.
+    required: false
+    default: "false"
   config:
-    description: Path to the spawndroid.yaml spec.
+    description: Path to the spawndroid.yaml spec, used when neither `app` nor `artifact` is set.
     required: false
     default: spawndroid.yaml
   api-url:
@@ -38,6 +77,11 @@ outputs:
   result:
     description: '"passed" or "failed".'
     value: ${{ steps.run.outputs.result }}
+  status:
+    description: >-
+      What the comment says: passed, crashed, not-responding, failed,
+      could-not-run, install-failed, minutes-out, no-key or fork.
+    value: ${{ steps.run.outputs.status }}
 
 runs:
   using: composite
@@ -45,10 +89,55 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: 22
+    - if: inputs.artifact != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/spawndroid-artifact
     - id: run
       shell: bash
-      run: npx --yes spawndroid@${{ inputs.version }} run --config "${{ inputs.config }}"
+      run: |
+        if [ -n "$INPUT_APP" ] && [ -n "$INPUT_ARTIFACT" ]; then
+          echo "::error::Set either 'app' or 'artifact', not both."
+          exit 2
+        fi
+        app="$INPUT_APP"
+        if [ -n "$INPUT_ARTIFACT" ]; then app="$RUNNER_TEMP/spawndroid-artifact/**/*.apk"; fi
+        if [ -n "$app" ]; then
+          args=(run "$app" --smoke "$INPUT_SMOKE_SECONDS")
+        else
+          args=(run --config "$INPUT_CONFIG")
+        fi
+        if [ -n "$INPUT_PROFILE" ]; then args+=(--profile "$INPUT_PROFILE"); fi
+        if [ "$INPUT_COMMENT" = "true" ]; then args+=(--comment); fi
+        if [ -n "$INPUT_COMMAND" ]; then args+=(-- bash -c "$INPUT_COMMAND"); fi
+
+        code=0
+        npx --yes "spawndroid@$INPUT_VERSION" "${args[@]}" || code=$?
+
+        # "Could not run" is neither a pass nor a fail, unless asked to be.
+        status=$( (grep '^status=' "$GITHUB_OUTPUT" || true) | tail -n 1 | cut -d= -f2)
+        case "$status" in
+          fork) exit 0 ;;
+          install-failed) exit 1 ;;
+          could-not-run | minutes-out | no-key)
+            if [ "$INPUT_FAIL_ON_COULD_NOT_RUN" = "true" ]; then exit 2; fi
+            echo "::warning::Spawndroid could not run this build. See the job summary."
+            exit 0
+            ;;
+        esac
+        exit "$code"
       env:
         SPAWNDROID_API_KEY: ${{ inputs.api-key }}
         SPAWNDROID_URL: ${{ inputs.api-url }}
         SPAWNDROID_WAIT_FOR_RUNNER: ${{ inputs.wait-for-runner }}
+        SPAWNDROID_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_APP: ${{ inputs.app }}
+        INPUT_ARTIFACT: ${{ inputs.artifact }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_SMOKE_SECONDS: ${{ inputs.smoke-seconds }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_FAIL_ON_COULD_NOT_RUN: ${{ inputs.fail-on-could-not-run }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_VERSION: ${{ inputs.version }}
