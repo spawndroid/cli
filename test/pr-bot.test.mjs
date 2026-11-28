@@ -200,11 +200,23 @@ test("a crash carries the first error block", async () => {
   assert.match(h.sections.at(-1).body, /First error in the log[\s\S]*FATAL EXCEPTION/);
 });
 
-import { matrixLabel } from "../src/pr-bot.mjs";
+import { matrixKey, matrixLabel } from "../src/pr-bot.mjs";
+
+test("a bare number or flag in the matrix is named, a word is not", () => {
+  const leg = '{"leg":"crash","apk":"faultlab-crash.apk","dup":"2"}';
+  assert.equal(matrixLabel(leg), "crash · faultlab-crash.apk · dup 2");
+  assert.equal(matrixLabel('{"variant":"anr","minify":true}'), "anr · minify true");
+  assert.equal(matrixLabel('{"os":"android-14"}'), "android-14");
+});
+
+test("the section key keeps the raw values, so 0.3.0 comments are updated in place", () => {
+  assert.equal(matrixKey('{"leg":"crash","apk":"faultlab-crash.apk","dup":"2"}'), "crash · faultlab-crash.apk · 2");
+  assert.equal(matrixKey("null"), null);
+});
 
 test("the matrix leg names the section, outside a matrix nothing does", () => {
   assert.equal(matrixLabel('{"variant":"anr"}'), "anr");
-  assert.equal(matrixLabel('{"api":34,"form":"tablet"}'), "34 · tablet");
+  assert.equal(matrixLabel('{"api":34,"form":"tablet"}'), "api 34 · tablet");
   assert.equal(matrixLabel("null"), null);
   assert.equal(matrixLabel(""), null);
   assert.equal(matrixLabel(undefined), null);
@@ -283,4 +295,15 @@ test("a refused public link falls back to the run page", async () => {
   const bot = botWith({ env: prEvent(), api: { createPublicLink: async () => null } });
   await bot.go();
   assert.match(bot.sections.at(-1).body, /\[Open the run\]\(https:\/\/c\/dashboard\/runs\/s\)/);
+});
+
+test("the duplicate leg reads as its own run and keeps its 0.3.0 section", async () => {
+  const bot = botWith({
+    env: prEvent(),
+    legEnv: { SPAWNDROID_MATRIX: '{"leg":"crash","apk":"faultlab-crash.apk","dup":"2"}' },
+  });
+  await bot.go();
+  const section = bot.sections.at(-1);
+  assert.equal(section.key, "device|crash-faultlab-crash.apk-2|app.apk", "the key 0.3.0 wrote");
+  assert.match(section.body, /· crash · faultlab-crash\.apk · dup 2 · app\.apk ·/);
 });
