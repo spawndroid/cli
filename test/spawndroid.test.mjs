@@ -103,3 +103,26 @@ test("--timeout accepts units and fails fast on nonsense", () => {
     assert.match(result.stderr, /--timeout must be/, args.join(" "))
   }
 })
+
+test("init on a Gradle app writes a smoke spec and a workflow that builds the APK", async () => {
+  const { mkdirSync, readFileSync } = await import("node:fs")
+  const root = mkdtempSync(join(tmpdir(), "spawndroid-init-"))
+  mkdirSync(join(root, "app"), { recursive: true })
+  writeFileSync(join(root, "gradlew"), "#!/bin/sh")
+  writeFileSync(join(root, "settings.gradle.kts"), 'include(":app")')
+  writeFileSync(join(root, "app", "build.gradle.kts"), 'plugins { id("com.android.application") }')
+  const result = spawnSync(process.execPath, [CLI, "init"], {
+    cwd: root,
+    encoding: "utf8",
+    input: "",
+    env: { ...process.env, SPAWNDROID_API_KEY: "" },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const spec = readFileSync(join(root, "spawndroid.yaml"), "utf8")
+  assert.match(spec, /^smoke: 30$/m)
+  assert.doesNotMatch(spec, /gradlew test|command:/)
+  const workflow = readFileSync(join(root, ".github", "workflows", "spawndroid.yml"), "utf8")
+  assert.match(workflow, /- uses: gradle\/actions\/setup-gradle@v6\n {6}- run: \.\/gradlew :app:assembleDebug\n/)
+  assert.match(workflow, /cancel-in-progress: true/)
+  assert.doesNotMatch(workflow, /gradlew test/)
+})

@@ -23,6 +23,7 @@ import {
   loadSpec,
   parseSeconds,
   runTimeoutFlag,
+  waitForRunnerSeconds as waitForRunnerFrom,
 } from "./config.mjs"
 import { runInit } from "./init.mjs"
 import { EXIT_INFRA, EXIT_PASSED, executeRun, jobSummary, sessionEnv } from "./run.mjs"
@@ -207,10 +208,8 @@ async function main() {
     if (!Number.isInteger(smoke) || smoke < 10 || smoke > 300) {
       return fail("--smoke must be whole seconds between 10 and 300")
     }
-    const waitForRunner =
-      values["wait-for-runner"] ?? process.env.SPAWNDROID_WAIT_FOR_RUNNER?.trim() ?? ""
-    const waitForRunnerSeconds = waitForRunner === "" ? 0 : Number(waitForRunner)
-    if (!Number.isInteger(waitForRunnerSeconds) || waitForRunnerSeconds < 0) {
+    const waitForRunnerSeconds = waitForRunnerFrom(values["wait-for-runner"])
+    if (Number.isNaN(waitForRunnerSeconds)) {
       return fail("--wait-for-runner must be whole seconds, 0 or more")
     }
 
