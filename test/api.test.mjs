@@ -329,3 +329,119 @@ test("createPublicLink returns the link, or null when the console refuses one", 
     await Promise.all([ok.close(), refused.close(), old.close()])
   }
 })
+
+/* ── Timeouts and transport retries (P1-6) ──────────────────────────────── */
+
+/** A fetch that never answers until its signal aborts, like a stalled TCP connection. */
+function stalledFetch(calls = []) {
+  return (url, init) => {
+    calls.push({ url, method: init?.method ?? "GET", signal: init?.signal })
+    return new Promise((_resolve, reject) => {
+      // A real stalled socket keeps the process alive; AbortSignal.timeout's
+      // own timer does not.
+      const socket = setInterval(() => {}, 1_000)
+      init?.signal?.addEventListener("abort", () => {
+        clearInterval(socket)
+        reject(init.signal.reason)
+      })
+    })
+  }
+}
+
+
+test("a stalled API call times out as a transport error instead of hanging", async () => {
+  const calls = []
+  const api = createApi({
+    baseUrl: "http://console.test",
+    apiKey: "k",
+    fetchImpl: stalledFetch(calls),
+    requestTimeoutMs: 20,
+    sleep: noSleep,
+  })
+  await assert.rejects(api.getSession("sess_1"), (error) => {
+    assert.equal(error.status, 0)
+    assert.match(error.message, /timed out after 0\.02s/)
+    return true
+  })
+  // Retried once, like any transient failure.
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every((call) => call.signal instanceof AbortSignal))
+})
+
+test("closing a session gets the longer teardown budget", async () => {
+  const calls = []
+  const api = createApi({
+    baseUrl: "http://console.test",
+    apiKey: "k",
+    fetchImpl: stalledFetch(calls),
+    requestTimeoutMs: 60_000,
+    deleteTimeoutMs: 20,
+    sleep: noSleep,
+  })
+  const started = Date.now()
+  await assert.rejects(api.endSession("sess_1", "passed"), /timed out/)
+  assert.ok(Date.now() - started < 5_000)
+  assert.equal(calls[0].method, "DELETE")
+})
+
+test("the default budgets are 60s for calls and 75s for the close", async () => {
+  const seen = []
+  const realTimeout = AbortSignal.timeout
+  AbortSignal.timeout = (ms) => {
+    seen.push(ms)
+    return realTimeout.call(AbortSignal, ms)
+  }
+  try {
+    const api = createApi({
+      baseUrl: "http://console.test",
+      apiKey: "k",
+      fetchImpl: async () => new Response("{}", { status: 200 }),
+    })
+    await api.getSession("sess_1")
+    await api.endSession("sess_1", "passed")
+  } finally {
+    AbortSignal.timeout = realTimeout
+  }
+  assert.deepEqual(seen, [60_000, 75_000])
+})
+
+test("a transport error is retried once", async () => {
+  let attempts = 0
+  const api = createApi({
+    baseUrl: "http://console.test",
+    apiKey: "k",
+    sleep: noSleep,
+    fetchImpl: async () => {
+      attempts += 1
+      if (attempts === 1) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })
+      return new Response(JSON.stringify({ sessionId: "sess_1", state: "ready" }), { status: 200 })
+    },
+  })
+  assert.equal((await api.getSession("sess_1")).state, "ready")
+  assert.equal(attempts, 2)
+})
+
+test("an error carries the console's Retry-After", async () => {
+  for (const [header, expected] of [
+    ["5", 5_000],
+    ["0", 0],
+    ["soon", null],
+    [null, null],
+  ]) {
+    const api = createApi({
+      baseUrl: "http://console.test",
+      apiKey: "k",
+      sleep: noSleep,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: "CONFLICT", legacyCode: "in_progress" }), {
+          status: 409,
+          headers: header === null ? {} : { "retry-after": header },
+        }),
+    })
+    await assert.rejects(api.createSession({}, "key"), (error) => {
+      assert.equal(error.status, 409)
+      assert.equal(error.retryAfterMs, expected, String(header))
+      return true
+    })
+  }
+})

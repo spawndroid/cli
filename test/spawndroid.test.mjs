@@ -89,3 +89,17 @@ test("reports unknown spec keys instead of guessing", () => {
   assert.equal(result.status, 2)
   assert.match(result.stderr, /unknown key "timout"/)
 })
+
+// `--timeout 10m` used to become NaN: `Date.now() > NaN` is never true, so the
+// wait never ended and the CI job hung until its own limit.
+test("--timeout accepts units and fails fast on nonsense", () => {
+  for (const args of [
+    ["wait", "sess_1", "--timeout", "soon"],
+    ["run", "app.apk", "--timeout", "10 minutes"],
+    ["init", "--timeout", "0"],
+  ]) {
+    const result = run(args, { SPAWNDROID_API_KEY: "test" })
+    assert.equal(result.status, 2, args.join(" "))
+    assert.match(result.stderr, /--timeout must be/, args.join(" "))
+  }
+})

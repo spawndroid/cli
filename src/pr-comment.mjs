@@ -67,6 +67,7 @@ const HEADLINES = {
   install_failed: "❌ Failed",
   minutes_out: "⚪ Could not run",
   no_key: "⚪ Could not run",
+  cancelled: "⚪ Cancelled",
 };
 
 function explanation(o) {
@@ -104,6 +105,8 @@ function explanation(o) {
       const plan = o.planLabel ? ` on ${o.planLabel}` : "";
       return `This month's device minutes${plan} are used up. [Upgrade](${o.upgradeUrl}) or wait for them to reset.`;
     }
+    case "cancelled":
+      return "The run was stopped before it finished.";
     case "no_key":
       return "Add `SPAWNDROID_API_KEY` in Settings, Secrets and variables, Actions. [How to set it up](https://docs.spawndroid.io/docs/guides/test-every-pr)";
     default:

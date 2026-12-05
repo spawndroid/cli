@@ -19,7 +19,10 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   SPEC_FILE,
   SpecError,
+  TIMEOUT_FLAG_ERROR,
   loadSpec,
+  parseSeconds,
+  runTimeoutFlag,
 } from "./config.mjs"
 import { runInit } from "./init.mjs"
 import { EXIT_INFRA, EXIT_PASSED, executeRun, jobSummary, sessionEnv } from "./run.mjs"
@@ -40,7 +43,7 @@ const HELP = `spawndroid — run Android tests on hosted devices
 Usage:
   spawndroid init [--app <apk>] [--command <cmd>] [--report <xml>] [--profile <id>]
   spawndroid check [--config <path>]
-  spawndroid run [--config <path>] [--profile <id>] [--timeout <seconds>]
+  spawndroid run [--config <path>] [--profile <id>] [--timeout <600|10m|1h>]
                  [--wait-for-runner <seconds>] [-- <command…>]
   spawndroid run <app.apk|glob> [--smoke <seconds>] [--comment] [-- <command…>]
   spawndroid upload <app.apk> [--json]
@@ -211,11 +214,17 @@ async function main() {
       return fail("--wait-for-runner must be whole seconds, 0 or more")
     }
 
+    const timeoutFlag =
+      values.timeout === undefined ? null : runTimeoutFlag(values.timeout)
+    if (values.timeout !== undefined && timeoutFlag === null) {
+      return fail(TIMEOUT_FLAG_ERROR)
+    }
+
     let spec
     let specDir
     let appError = null
     if (positionals.length > 0) {
-      const timeout = values.timeout ? Number(values.timeout) : DEFAULT_TIMEOUT_SECONDS
+      const timeout = timeoutFlag ?? DEFAULT_TIMEOUT_SECONDS
       const apk = await resolveApk(positionals[0], process.cwd())
       if (apk.error && !values.comment) return fail(apk.message)
       appError = apk.error ?? null
@@ -236,7 +245,7 @@ async function main() {
       spec = loadSpec(specPath)
       specDir = dirname(specPath)
       if (values.profile) spec.profile = values.profile
-      if (values.timeout) spec.timeout = Number(values.timeout)
+      if (timeoutFlag !== null) spec.timeout = timeoutFlag
       if (commandArgs.length > 0) spec.command = commandArgs
     }
 
@@ -307,8 +316,12 @@ async function main() {
     const { values, positionals } = parsed.value
     if (!positionals[0]) return fail("wait requires a session id")
     const sessionId = positionals[0]
+    const waitSeconds = parseSeconds(values.timeout)
+    if (waitSeconds === null) {
+      return fail("--timeout must be seconds (or 10m, 1h), more than 0")
+    }
     const client = api()
-    const deadline = Date.now() + Number(values.timeout) * 1000
+    const deadline = Date.now() + waitSeconds * 1000
     for (;;) {
       const view = await client.getSession(sessionId)
       if (view?.state === "ready") {
@@ -328,7 +341,7 @@ async function main() {
         return fail(`session failed: ${view.errorCode ?? view.error ?? "unknown"}`)
       }
       if (Date.now() > deadline) {
-        return fail(`timed out after ${values.timeout}s waiting for ${sessionId}`)
+        return fail(`timed out after ${waitSeconds}s waiting for ${sessionId}`)
       }
       await new Promise((done) => setTimeout(done, 5000))
     }

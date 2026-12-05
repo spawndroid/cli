@@ -44,7 +44,24 @@ export class ApiError extends Error {
     this.legacyCode = body?.legacyCode ?? null
     this.body = body ?? null
     this.path = path
+    this.retryAfterMs = retryAfterMs(headers)
   }
+}
+
+/** `Retry-After` in whole seconds as milliseconds, or null when absent or unreadable. */
+function retryAfterMs(headers) {
+  const raw = headers?.get?.("retry-after")
+  if (raw == null || !/^\d+$/.test(raw.trim())) return null
+  return Number(raw.trim()) * 1000
+}
+
+/** A transport failure (no HTTP answer at all): status 0, which callers treat as transient. */
+function transportError(error, path, timeoutMs) {
+  const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError"
+  const why = timedOut
+    ? `timed out after ${timeoutMs / 1000}s`
+    : error?.cause?.code ?? error?.message ?? "fetch failed"
+  return new ApiError(0, { detail: `network error: ${why}` }, path)
 }
 
 export function createApi({
@@ -59,15 +76,24 @@ export function createApi({
   // creates carry an Idempotency-Key, uploads re-register the same object).
   serverErrorRetryMs = 2_000,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+  // Without a deadline a stalled connection holds the CI job, and its device,
+  // until the job's own limit (6 hours on GitHub Actions).
+  requestTimeoutMs = 60_000,
+  // Closing a run uploads its logcat and video first; the console allows ~55s.
+  deleteTimeoutMs = 75_000,
+  // The build PUT goes straight to object storage and can be large.
+  uploadTimeoutMs = 15 * 60_000,
 }) {
   const root = baseUrl.replace(/\/$/, "")
   const agent = `${userAgent} node/${process.versions.node}`
 
+  /** One retry after a 5xx or a transport failure (status 0). */
   async function once5xx(call) {
     try {
       return await call()
     } catch (error) {
-      if (!(error instanceof ApiError) || error.status < 500) throw error
+      if (!(error instanceof ApiError)) throw error
+      if (error.status !== 0 && error.status < 500) throw error
       await sleep(serverErrorRetryMs)
       return call()
     }
@@ -77,7 +103,7 @@ export function createApi({
     return once5xx(() => requestOnce(path, init))
   }
 
-  async function requestOnce(path, init = {}) {
+  async function requestOnce(path, { timeoutMs = requestTimeoutMs, ...init } = {}) {
     const headers = {
       Accept: "application/json",
       "User-Agent": agent,
@@ -86,14 +112,13 @@ export function createApi({
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`
     let response
     try {
-      response = await fetchImpl(`${root}${path}`, { ...init, headers })
+      response = await fetchImpl(`${root}${path}`, {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
     } catch (error) {
-      // status 0 marks a transport failure, which callers treat as transient.
-      throw new ApiError(
-        0,
-        { detail: `network error: ${error?.cause?.code ?? error?.message ?? "fetch failed"}` },
-        path
-      )
+      throw transportError(error, path, timeoutMs)
     }
     if (response.status === 204) return null
     const body = await response.json().catch(() => null)
@@ -112,13 +137,10 @@ export function createApi({
         method: "PUT",
         headers: { "Content-Type": contentType ?? "application/octet-stream" },
         body: bytes,
+        signal: AbortSignal.timeout(uploadTimeoutMs),
       })
     } catch (error) {
-      throw new ApiError(
-        0,
-        { detail: `network error: ${error?.cause?.code ?? error?.message ?? "fetch failed"}` },
-        "presigned PUT"
-      )
+      throw transportError(error, "presigned PUT", uploadTimeoutMs)
     }
     if (!response.ok) {
       throw new ApiError(response.status, null, "presigned PUT", response.headers)
@@ -318,6 +340,7 @@ export function createApi({
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ result, ...extra }),
+        timeoutMs: deleteTimeoutMs,
       })
     },
 
