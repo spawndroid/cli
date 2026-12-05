@@ -275,33 +275,91 @@ function findBuiltApk(dir) {
   return null
 }
 
-/** Gradle application module from settings.gradle(.kts) include() lines. */
-function gradleAppModule(dir) {
+/** The JDK a module targets, never below 17 (AGP 8). Same rule as the console. */
+function jdkOf(source) {
+  const match =
+    source.match(/JavaVersion\.VERSION_(\d+)\b/) ??
+    source.match(/jvmTarget\s*=\s*["']?(\d+)/) ??
+    source.match(/jvmToolchain\((\d+)\)/)
+  return Math.max(17, match ? Number(match[1]) : 17)
+}
+
+/** Module paths named by settings.gradle(.kts) `include` lines, either form. */
+function gradleIncludes(settings) {
+  const code = settings.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
+  const modules = []
+  for (const line of code.matchAll(/^\s*include\b[ \t(]*([^\n]*)/gm)) {
+    for (const name of line[1].matchAll(/["']([^"']+)["']/g)) {
+      modules.push(name[1].replace(/^:/, ""))
+    }
+  }
+  return [...new Set(modules)]
+}
+
+/**
+ * The Android application module(s): included modules whose build applies
+ * the application plugin (`com.android.application`, or a version-catalog
+ * alias like `libs.plugins.android.application`), whatever they are named.
+ */
+function gradleAppModules(dir) {
   const settings = read(join(dir, "settings.gradle.kts")) ?? read(join(dir, "settings.gradle"))
-  if (!settings) return null
-  const modules = [...settings.matchAll(/include\(\s*["']([^"']+)["']\s*\)/g)]
-    .map((match) => match[1].replace(/^:/, ""))
-  for (const modulePath of modules) {
-    const name = modulePath.split(":").pop()
+  if (!settings) return []
+  const apps = []
+  for (const modulePath of gradleIncludes(settings)) {
     const path = modulePath.split(":").join("/")
     for (const buildFile of ["build.gradle.kts", "build.gradle"]) {
       const source = read(join(dir, path, buildFile)) ?? ""
-      if (/com\.android\.application|android\.application/.test(source)) {
-        return { module: modulePath, path, name }
+      if (/\bandroid\.application\b/.test(source)) {
+        apps.push({
+          module: modulePath,
+          path,
+          name: modulePath.split(":").pop(),
+          jdk: jdkOf(source),
+          // Flavors put the APK at app-<flavor>-debug.apk: build, but ask.
+          flavored: /productFlavors|android[.-]application[.-]flavors/.test(source),
+        })
+        break
       }
     }
   }
-  return null
+  return apps
+}
+
+/**
+ * The module the workflow builds: the only app module, else `:app` among
+ * several. Several without `:app` builds them all (root `assembleDebug`) and
+ * leaves the APK to the user (`apps` lists the candidates).
+ */
+function gradleApp(dir) {
+  // The workflow runs ./gradlew: without the wrapper there is no build step.
+  if (!file(join(dir, "gradlew"))) return { app: null, apps: [] }
+  const apps = gradleAppModules(dir)
+  if (apps.length === 1) return { app: apps[0], apps }
+  if (apps.length > 1) return { app: apps.find((a) => a.module === "app") ?? null, apps }
+  return { app: null, apps }
 }
 
 function detectApp(dir) {
   const built = findBuiltApk(dir)
   if (built) return { app: relative(dir, built), note: null }
-  const gradle = gradleAppModule(dir)
+  const { app: gradle, apps } = gradleApp(dir)
+  if (gradle?.flavored) {
+    return {
+      app: null,
+      note: `:${gradle.module} has product flavors; the workflow builds them all, pass --app with the APK to test`,
+    }
+  }
   if (gradle) {
     return {
       app: join(gradle.path, "build", "outputs", "apk", "debug", `${gradle.name}-debug.apk`),
       note: `the workflow builds it with ./gradlew ${gradleTask(gradle)}; build it locally before a local run`,
+    }
+  }
+  if (apps.length > 1) {
+    const names = apps.map((a) => `:${a.module}`).join(", ")
+    return {
+      app: null,
+      note: `several app modules (${names}); the workflow builds them all, pass --app with the APK to test`,
     }
   }
   return { app: null, note: null }
@@ -410,7 +468,7 @@ export function detectProject(dir) {
   const app = detectApp(dir)
   const { stack, command } = detectStack(dir)
   const report = detectReport(dir, stack, command)
-  const gradle = stack === "gradle" ? gradleAppModule(dir) : null
+  const gradle = stack === "gradle" ? gradleApp(dir) : { app: null, apps: [] }
   return {
     stack,
     app: app.app,
@@ -421,7 +479,11 @@ export function detectProject(dir) {
     reportNote: report.note,
     // The Android build the workflow runs before the device, as the console's
     // GitHub setup does: the PR's own APK, not a stale one.
-    build: gradle ? { task: gradleTask(gradle), jdk: 17 } : null,
+    build: gradle.app
+      ? { task: gradleTask(gradle.app), jdk: gradle.app.jdk }
+      : gradle.apps.length
+        ? { task: "assembleDebug", jdk: Math.max(...gradle.apps.map((a) => a.jdk)) }
+        : null,
     setup: setupSteps(dir, stack),
   }
 }

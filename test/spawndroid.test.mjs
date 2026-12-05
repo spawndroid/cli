@@ -108,6 +108,7 @@ test("init on a Gradle app writes a smoke spec and a workflow that builds the AP
   const { mkdirSync, readFileSync } = await import("node:fs")
   const root = mkdtempSync(join(tmpdir(), "spawndroid-init-"))
   mkdirSync(join(root, "app"), { recursive: true })
+  writeFileSync(join(root, "gradlew"), "#!/bin/sh")
   writeFileSync(join(root, "settings.gradle.kts"), 'include(":app")')
   writeFileSync(join(root, "app", "build.gradle.kts"), 'plugins { id("com.android.application") }')
   const result = spawnSync(process.execPath, [CLI, "init"], {

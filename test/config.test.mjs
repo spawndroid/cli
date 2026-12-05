@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -159,6 +159,7 @@ test("anything else is refused instead of becoming NaN", () => {
 })
 
 function gradleApp(root) {
+  writeFileSync(join(root, "gradlew"), "#!/bin/sh")
   mkdirSync(join(root, "app"), { recursive: true })
   writeFileSync(join(root, "settings.gradle.kts"), 'include(":app")')
   writeFileSync(join(root, "app", "build.gradle.kts"), 'plugins { id("com.android.application") }')
@@ -180,6 +181,7 @@ test("a Gradle app gets a built APK and the smoke test, not ./gradlew test", () 
 test("a nested Gradle module builds by its Gradle path", () => {
   const root = dir()
   mkdirSync(join(root, "apps", "phone"), { recursive: true })
+  writeFileSync(join(root, "gradlew"), "#!/bin/sh")
   writeFileSync(join(root, "settings.gradle"), "include ':apps:phone'\ninclude(':apps:phone')")
   writeFileSync(join(root, "apps", "phone", "build.gradle"), "apply plugin: 'com.android.application'")
   const detected = detectProject(root)
@@ -235,4 +237,95 @@ test("--wait-for-runner defaults to 600s on GitHub Actions, 0 elsewhere", () => 
   // The Action passes an empty input through: still the CI default.
   assert.equal(waitForRunnerSeconds(undefined, { GITHUB_ACTIONS: "true", SPAWNDROID_WAIT_FOR_RUNNER: "" }), 600)
   assert.ok(Number.isNaN(waitForRunnerSeconds("soon", {})))
+})
+
+function gradleProject(settingsFile, settings, modules) {
+  const root = dir()
+  writeFileSync(join(root, "gradlew"), "#!/bin/sh")
+  writeFileSync(join(root, settingsFile), settings)
+  for (const [path, source] of Object.entries(modules)) {
+    mkdirSync(join(root, path), { recursive: true })
+    writeFileSync(join(root, path, "build.gradle.kts"), source)
+  }
+  return root
+}
+
+test("finds a KMP androidApp module by its plugin, not by the name app", () => {
+  const root = gradleProject(
+    "settings.gradle.kts",
+    'include(":androidApp", ":shared")\n',
+    {
+      androidApp: "plugins {\n  alias(libs.plugins.android.application)\n}",
+      shared: "plugins {\n  alias(libs.plugins.kotlinMultiplatform)\n  alias(libs.plugins.android.library)\n}",
+    }
+  )
+  const detected = detectProject(root)
+  assert.deepEqual(detected.build, { task: ":androidApp:assembleDebug", jdk: 17 })
+  assert.equal(
+    detected.app,
+    join("androidApp", "build", "outputs", "apk", "debug", "androidApp-debug.apk")
+  )
+})
+
+test("reads Groovy include lines without parentheses", () => {
+  const root = gradleProject("settings.gradle", "include ':mobile', ':core'\n", {
+    mobile: "apply plugin: 'com.android.application'",
+    core: "apply plugin: 'com.android.library'",
+  })
+  assert.deepEqual(detectProject(root).build, { task: ":mobile:assembleDebug", jdk: 17 })
+})
+
+test("several app modules: :app when it is one of them", () => {
+  const root = gradleProject("settings.gradle.kts", 'include(":app")\ninclude(":wear")\n', {
+    app: 'plugins { id("com.android.application") }',
+    wear: 'plugins { id("com.android.application") }',
+  })
+  assert.deepEqual(detectProject(root).build, { task: ":app:assembleDebug", jdk: 17 })
+})
+
+test("several app modules and no :app: build them all, ask which APK", () => {
+  const root = gradleProject("settings.gradle.kts", 'include(":phone", ":tv")\n', {
+    phone: 'plugins { id("com.android.application") }',
+    tv: 'plugins { id("com.android.application") }',
+  })
+  const detected = detectProject(root)
+  assert.deepEqual(detected.build, { task: "assembleDebug", jdk: 17 })
+  assert.equal(detected.app, null)
+  assert.match(detected.appNote, /:phone, :tv/)
+})
+
+test("a commented-out include is not a module", () => {
+  const root = gradleProject(
+    "settings.gradle.kts",
+    '// include(":old")\ninclude(":app")\n',
+    {
+      old: 'plugins { id("com.android.application") }',
+      app: 'plugins { id("com.android.application") }',
+    }
+  )
+  assert.deepEqual(detectProject(root).build, { task: ":app:assembleDebug", jdk: 17 })
+})
+
+test("Gradle detection matches the console's: wrapper, flavors, JDK", () => {
+  // No wrapper: `./gradlew` would fail in the workflow, so no build step.
+  const bare = gradleProject("settings.gradle.kts", 'include(":app")\n', {
+    app: 'plugins { id("com.android.application") }',
+  })
+  rmSync(join(bare, "gradlew"))
+  assert.equal(detectProject(bare).build, null)
+
+  // Flavors move the APK (app-free-debug.apk): build it, ask for the path.
+  const flavored = gradleProject("settings.gradle.kts", 'include(":app")\n', {
+    app: 'plugins { id("com.android.application") }\nandroid { productFlavors { create("free") {} } }',
+  })
+  const detected = detectProject(flavored)
+  assert.deepEqual(detected.build, { task: ":app:assembleDebug", jdk: 17 })
+  assert.equal(detected.app, null)
+  assert.match(detected.appNote, /flavors/)
+
+  // The JDK the module targets, never below 17 (AGP 8).
+  const jdk21 = gradleProject("settings.gradle.kts", 'include(":app")\n', {
+    app: 'plugins { id("com.android.application") }\nkotlin { jvmToolchain(21) }',
+  })
+  assert.deepEqual(detectProject(jdk21).build, { task: ":app:assembleDebug", jdk: 21 })
 })
