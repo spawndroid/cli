@@ -72,7 +72,24 @@ test("a missing APK path is a problem", async () => {
     specDir: dir,
     api: okProbe,
   })
-  assert.match(problems.join("\n"), /APK not found/)
+  assert.match(problems.join("\n"), /build not found/)
+})
+
+test("a missing AAB path is a problem too, and an .aab is a valid build", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spawndroid-check-"))
+  const missing = await collectChecks({
+    spec: spec({ app: "build/app.aab" }),
+    specDir: dir,
+    api: okProbe,
+  })
+  assert.match(missing.problems.join("\n"), /build not found/)
+  writeFileSync(join(dir, "app.aab"), "PK")
+  const present = await collectChecks({
+    spec: spec({ app: "app.aab" }),
+    specDir: dir,
+    api: okProbe,
+  })
+  assert.doesNotMatch(present.warnings.join("\n"), /only those install/)
 })
 
 test("a missing fixture is a problem", async () => {
@@ -85,13 +102,13 @@ test("a missing fixture is a problem", async () => {
   assert.match(problems.join("\n"), /fixture not found/)
 })
 
-test("a glob report is a problem", async () => {
+test("a glob report is accepted, as run accepts it", async () => {
   const { problems } = await collectChecks({
     spec: spec({ report: "reports/*.xml" }),
     specDir: process.cwd(),
     api: okProbe,
   })
-  assert.match(problems.join("\n"), /single JUnit XML file/)
+  assert.doesNotMatch(problems.join("\n"), /report/)
 })
 
 test("a short timeout and an unknown command are warnings", async () => {

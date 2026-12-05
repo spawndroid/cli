@@ -41,7 +41,7 @@ export async function collectChecks({ spec, specDir, api }) {
     probe = await api.probe()
     if (!probe.ok) {
       problems.push(
-        "the API key was rejected (401/403) — create a key with the upload scope in API & CI/CD → API keys"
+        `the API key was rejected (401/403); create one with the upload scope at ${api.baseUrl}/dashboard/settings/api`
       )
     } else if (probe.scope === "read") {
       problems.push(
@@ -63,11 +63,11 @@ export async function collectChecks({ spec, specDir, api }) {
   }
 
   const appPath = resolve(specDir, spec.app)
-  const looksLikePath = /\.apk$/i.test(spec.app) || spec.app.includes("/")
+  const looksLikePath = /\.(apk|aab)$/i.test(spec.app) || spec.app.includes("/")
   if (isFile(appPath)) {
-    if (!/\.apk$/i.test(appPath)) warnings.push(`${spec.app} does not end in .apk — only APKs install`)
+    if (!/\.(apk|aab)$/i.test(appPath)) warnings.push(`${spec.app} is not an .apk or .aab; only those install`)
   } else if (looksLikePath) {
-    problems.push(`APK not found: ${appPath} — build the app before running tests`)
+    problems.push(`build not found: ${appPath}; build the app before running tests`)
   }
 
   for (const fixture of spec.fixtures) {
@@ -80,10 +80,6 @@ export async function collectChecks({ spec, specDir, api }) {
     if (size > DEVICE_FILE_MAX_BYTES) {
       problems.push(`fixture ${fixture.local} is larger than the 32 MB limit`)
     }
-  }
-
-  if (spec.report && spec.report.includes("*")) {
-    problems.push(`"report" must be a single JUnit XML file, not a glob (${spec.report})`)
   }
 
   if (spec.timeout < HOST_BOOT_AND_INSTALL_SECONDS) {
@@ -103,7 +99,7 @@ export function planNotes() {
   return [
     "limits: manual sessions stop at your plan's cap (Hobby: 15 minutes);",
     "        CI runs are not plan-capped and count their real minutes.",
-    "        Hobby builds expire 7 days after upload; Hobby logcat is live-only.",
+    "        Hobby builds expire 7 days after upload.",
     "        Logcat, video and JUnit history are kept for your plan's retention window.",
   ]
 }

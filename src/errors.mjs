@@ -9,6 +9,8 @@ export class InfraError extends Error {
       status = null,
       requestId = null,
       attemptPhase = null,
+      resetsAt = null,
+      upgradeUrl = null,
     } = {},
   ) {
     super(message);
@@ -16,6 +18,10 @@ export class InfraError extends Error {
     this.code = code;
     this.phase = phase;
     this.hint = hint;
+    /** When a plan limit starts over (ISO), from the refusal. */
+    this.resetsAt = resetsAt;
+    /** Where to upgrade past a plan limit, from the refusal. */
+    this.upgradeUrl = upgradeUrl;
     /** HTTP status of the API call that failed, when one did. */
     this.status = status;
     /** The console's id for that request, to quote to support. */

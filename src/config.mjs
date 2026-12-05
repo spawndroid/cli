@@ -157,7 +157,7 @@ export function parseSpec(text, { file = SPEC_FILE } = {}) {
   if (doc.version !== 1) problems.push(`"version" must be 1`)
 
   const app = typeof doc.app === "string" ? doc.app.trim() : ""
-  if (!app) problems.push(`"app" is required — an APK path or an uploaded app slug`)
+  if (!app) problems.push(`"app" is required; an APK path or an uploaded app slug`)
 
   const profile =
     doc.profile == null
@@ -195,7 +195,7 @@ export function loadSpec(path) {
     text = readFileSync(path, "utf8")
   } catch {
     throw new SpecError([
-      `no ${basename(path)} found — run \`spawndroid init\` to create one`,
+      `no ${basename(path)} found; run \`spawndroid init\` to create one`,
     ])
   }
   return parseSpec(text, { file: basename(path) })
@@ -274,7 +274,7 @@ function detectApp(dir) {
   if (gradle) {
     return {
       app: join(gradle.module, "build", "outputs", "apk", "debug", `${gradle.name}-debug.apk`),
-      note: `expected APK for Gradle module "${gradle.module}" — build it before the first run`,
+      note: `expected APK for Gradle module "${gradle.module}"; build it before the first run`,
     }
   }
   return { app: null, note: null }

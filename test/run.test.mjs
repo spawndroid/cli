@@ -1186,6 +1186,37 @@ test("signal handlers are removed when the run ends", async () => {
   }
 });
 
+test("exhausted minutes print when they reset and where to upgrade", async () => {
+  const consoleState = await startConsole({
+    createFailures: 1,
+    createCode: "PLAN_DEVICE_MINUTES_EXHAUSTED",
+    createBody: {
+      resetsAt: "2027-01-01T00:00:00.000Z",
+      upgradeUrl: "https://app.test/dashboard/settings/plans",
+    },
+  });
+  const lines = [];
+  try {
+    const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+    const outcome = await executeRun({
+      spec: baseSpec(),
+      specDir: process.cwd(),
+      api,
+      log: (line) => lines.push(line),
+      ...fast,
+    });
+    assert.notEqual(outcome.exitCode, 0);
+    assert.equal(consoleState.creates.length, 1, "a plan limit is not retried");
+    assert.ok(lines.includes("resets: 2027-01-01"), lines.join("\n"));
+    assert.ok(
+      lines.includes("upgrade: https://app.test/dashboard/settings/plans"),
+      lines.join("\n"),
+    );
+  } finally {
+    await consoleState.close();
+  }
+});
+
 /* ── 409 in_progress: the first create is still running (P1-5) ────────────── */
 
 test("a create still in progress is retried with the same key, honouring Retry-After", async () => {
@@ -1276,3 +1307,4 @@ test("the job summary names a cancelled run as cancelled", () => {
   assert.match(md, /Cancelled/);
   assert.doesNotMatch(md, /Failed/);
 });
+

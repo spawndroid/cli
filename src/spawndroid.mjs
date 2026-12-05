@@ -38,7 +38,7 @@ const VERSION = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ).version
 
-const HELP = `spawndroid — run Android tests on hosted devices
+const HELP = `spawndroid: run Android tests on hosted devices
 
 Usage:
   spawndroid init [--app <apk>] [--command <cmd>] [--report <xml>] [--profile <id>]
@@ -78,7 +78,7 @@ function fail(message, code = EXIT_INFRA) {
 function api() {
   if (!API_KEY) {
     throw new SpecError([
-      "SPAWNDROID_API_KEY is not set — create a key in API & CI/CD → API keys (upload scope)",
+      `SPAWNDROID_API_KEY is not set; create a key with the upload scope at ${API_URL}/dashboard/settings/api`,
     ])
   }
   return createApi({
@@ -169,7 +169,7 @@ async function main() {
     const spec = loadSpec(specPath)
     if (!API_KEY) {
       console.error(
-        "spawndroid: SPAWNDROID_API_KEY is not set — create a key in API & CI/CD → API keys (upload scope)"
+        `spawndroid: SPAWNDROID_API_KEY is not set; create a key with the upload scope at ${API_URL}/dashboard/settings/api`
       )
       return EXIT_INFRA
     }

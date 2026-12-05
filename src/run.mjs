@@ -141,30 +141,30 @@ function isTransient(error) {
 export function remediationFor(code) {
   if (!code) return null;
   if (code.startsWith("INSTALL_") || code.startsWith("AAB_")) {
-    return "the build failed to install — check minSdk and that it includes arm64 libraries";
+    return "the build failed to install; check minSdk and that it includes arm64 libraries";
   }
   switch (code) {
     case "DEVICE_BOOT_TIMEOUT":
-      return "the device did not boot in time — retry; if it repeats, the host is unhealthy";
+      return "the device did not boot in time; retry; if it repeats, the host is unhealthy";
     case "IMAGE_MISSING":
-      return "the device image is missing on the host — retry later";
+      return "the device image is missing on the host; retry later";
     case "BUILD_EXPIRED":
-      return "the build expired (Hobby builds expire 7 days after upload) — upload it again";
+      return "the build expired (Hobby builds expire 7 days after upload); upload it again";
     case "PLAN_DEVICE_MINUTES_EXHAUSTED":
     case "device-minutes":
-      return "monthly device minutes are exhausted — upgrade or wait for the reset";
+      return "monthly device minutes are exhausted; upgrade or wait for the reset";
     case "PLAN_RUNNER_LIMIT":
     case "concurrency":
-      return "the plan's runner limit is reached — wait for a running session to end";
+      return "the plan's runner limit is reached; wait for a running session to end";
     case "free_pool_full":
     case "ci_pool_full":
     case "paid_pool_empty":
     case "paid_pool_full":
     case "paid_pool_max":
     case "paid_pool_unavailable":
-      return "no device capacity right now — retry shortly";
+      return "no device capacity right now; retry shortly";
     case "DEVICE_NOT_READY":
-      return "the device was not ready — fixtures are pushed only after readiness";
+      return "the device was not ready; fixtures are pushed only after readiness";
     default:
       return null;
   }
@@ -177,6 +177,9 @@ function toInfra(error) {
     status: typeof error?.status === "number" ? error.status : null,
     requestId: error?.requestId ?? null,
     attemptPhase: error?.attemptPhase ?? null,
+    resetsAt: typeof error?.body?.resetsAt === "string" ? error.body.resetsAt : null,
+    upgradeUrl:
+      typeof error?.body?.upgradeUrl === "string" ? error.body.upgradeUrl : null,
   });
 }
 
@@ -359,7 +362,7 @@ export async function executeRun({
     // the only sign.
     workspace = (await api.workspace?.()) ?? null;
     if (workspace) {
-      log(`workspace ${workspace.name} (${workspace.slug}) — ${api.baseUrl}/dashboard/runs`);
+      log(`workspace ${workspace.name} (${workspace.slug}); ${api.baseUrl}/dashboard/runs`);
     }
     const app = await resolveApp({ spec, specDir, api, log, env });
     const fields = {
@@ -386,7 +389,7 @@ export async function executeRun({
     sessionId = started?.sessionId ?? null;
     if (!sessionId) throw new InfraError("the API did not return a session id");
     log(`session ${sessionId}`);
-    if (started?.webdriverUrl) log(`device pending — ${started.webdriverUrl}`);
+    if (started?.webdriverUrl) log(`device pending; ${started.webdriverUrl}`);
 
     const view = await waitForReady({
       api,
@@ -541,6 +544,8 @@ export async function executeRun({
       log(`code: ${infra.code}${infra.phase ? ` (phase ${infra.phase})` : ""}`);
     }
     if (hint) log(`hint: ${hint}`);
+    if (infra.resetsAt) log(`resets: ${infra.resetsAt.slice(0, 10)}`);
+    if (infra.upgradeUrl) log(`upgrade: ${infra.upgradeUrl}`);
     if (infra.requestId) log(`request id: ${infra.requestId}`);
     if (!sessionId) await reportFailedAttempt({ api, infra, spec, env });
     await teardown("failed", {
@@ -574,7 +579,7 @@ async function resolveApp({ spec, specDir, api, log, env }) {
   } catch {
     isFile = false;
   }
-  const looksLikePath = /\.apk$/i.test(spec.app) || spec.app.includes("/");
+  const looksLikePath = /\.(apk|aab)$/i.test(spec.app) || spec.app.includes("/");
   if (isFile) {
     const uploaded = await api.uploadApk(candidate, pullRequestUpload(env));
     if (!uploaded?.slug) {
@@ -841,7 +846,7 @@ const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 async function attachReport({ api, sessionId, report, specDir, since, log }) {
   const files = await collectReports({ dir: specDir, report, since });
   if (files.length === 0) {
-    if (report) log(`warning: no JUnit report at ${report} — attach skipped`);
+    if (report) log(`warning: no JUnit report at ${report}; attach skipped`);
     return false;
   }
   const documents = [];
@@ -856,7 +861,7 @@ async function attachReport({ api, sessionId, report, specDir, since, log }) {
       ? relative(specDir, files[0])
       : `${documents.length} JUnit files`;
   if (Buffer.byteLength(xml, "utf8") > MAX_REPORT_BYTES) {
-    log(`warning: ${label} exceed the 8 MB report limit — attach skipped`);
+    log(`warning: ${label} exceed the 8 MB report limit; attach skipped`);
     return false;
   }
   try {
