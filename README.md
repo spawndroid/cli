@@ -157,7 +157,9 @@ spawndroid report   <sessionId> --result passed|failed
    until it frees at the latest, and how to stop it. Pass
    `--wait-for-runner <seconds>` (or set `SPAWNDROID_WAIT_FOR_RUNNER`, or the
    action's `wait-for-runner` input) to keep retrying, every 30 s at most,
-   until a runner frees up or the time runs out. Off by default.
+   until a runner frees up or the time runs out. 600 s by default on GitHub
+   Actions (`GITHUB_ACTIONS=true`), so matrix legs past the plan's runners
+   queue instead of failing; off elsewhere. `0` turns it off.
 3. Waits up to `timeout` for the device, then pushes fixtures.
 4. Runs `command` locally on the runner with the session in its environment.
 5. Attaches the JUnit report (found automatically unless `report` names it),

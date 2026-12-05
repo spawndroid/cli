@@ -88,7 +88,7 @@ export async function collectChecks({ spec, specDir, api }) {
     )
   }
 
-  if (!isExecutableOnPath(spec.command[0])) {
+  if (spec.command.length && !isExecutableOnPath(spec.command[0])) {
     warnings.push(`test command "${spec.command[0]}" was not found on PATH`)
   }
 

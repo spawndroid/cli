@@ -1,0 +1,25 @@
+name: spawndroid
+on:
+  pull_request:
+concurrency:
+  group: spawndroid-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew :app:assembleDebug
+      - uses: spawndroid/cli@v0.0.0
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          api-key: ${{ secrets.SPAWNDROID_API_KEY }}
+      - name: Pull request from a fork
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: echo "::notice::Pull requests from forks get no repository secrets, so Spawndroid skipped this one. Push the branch to ${{ github.repository }}, or a maintainer can re-run it from a branch there."

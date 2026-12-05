@@ -23,7 +23,13 @@ const SPEC_KEYS = [
   "fixtures",
   "report",
   "timeout",
+  "smoke",
 ]
+
+/** The built-in smoke test's length when a spec names no command. */
+export const DEFAULT_SMOKE_SECONDS = 30
+/** A busy runner is worth waiting for in CI, where nobody reruns by hand. */
+export const CI_WAIT_FOR_RUNNER_SECONDS = 600
 
 export class SpecError extends Error {
   constructor(problems) {
@@ -166,7 +172,22 @@ export function parseSpec(text, { file = SPEC_FILE } = {}) {
         ? doc.profile.trim()
         : (problems.push(`"profile" must be a non-empty string`), null)
 
-  const command = parseCommand(doc.command, problems)
+  let smoke = null
+  if (doc.smoke != null) {
+    if (!Number.isInteger(doc.smoke) || doc.smoke < 10 || doc.smoke > 300) {
+      problems.push(`"smoke" must be whole seconds between 10 and 300`)
+    } else {
+      smoke = doc.smoke
+    }
+  }
+  let command = []
+  if (doc.command != null && doc.smoke != null) {
+    problems.push(`set either "command" (your suite) or "smoke" (the built-in smoke test), not both`)
+  } else if (doc.command != null) {
+    command = parseCommand(doc.command, problems)
+  } else if (doc.smoke == null) {
+    problems.push(`"command" is required: your test command, or "smoke: ${DEFAULT_SMOKE_SECONDS}" for the built-in smoke test`)
+  }
   const fixtures = parseFixtures(doc.fixtures, problems)
 
   const report =
@@ -186,7 +207,7 @@ export function parseSpec(text, { file = SPEC_FILE } = {}) {
   }
 
   if (problems.length) throw new SpecError(problems)
-  return { version: 1, app, profile, command, fixtures, report, timeout }
+  return { version: 1, app, profile, command, smoke, fixtures, report, timeout }
 }
 
 export function loadSpec(path) {
@@ -205,7 +226,11 @@ export function loadSpec(path) {
 export function specText(spec) {
   const doc = { version: 1, app: spec.app }
   if (spec.profile) doc.profile = spec.profile
-  doc.command = spec.command.length === 1 ? spec.command[0] : spec.command
+  if (spec.command.length) {
+    doc.command = spec.command.length === 1 ? spec.command[0] : spec.command
+  } else if (spec.smoke) {
+    doc.smoke = spec.smoke
+  }
   if (spec.report) doc.report = spec.report
   if (spec.timeout !== DEFAULT_TIMEOUT_SECONDS) doc.timeout = spec.timeout
   if (spec.fixtures.length) doc.fixtures = spec.fixtures
@@ -258,9 +283,11 @@ function gradleAppModule(dir) {
     .map((match) => match[1].replace(/^:/, ""))
   for (const modulePath of modules) {
     const name = modulePath.split(":").pop()
+    const path = modulePath.split(":").join("/")
     for (const buildFile of ["build.gradle.kts", "build.gradle"]) {
-      if ((read(join(dir, modulePath, buildFile)) ?? "").includes("com.android.application")) {
-        return { module: modulePath, name }
+      const source = read(join(dir, path, buildFile)) ?? ""
+      if (/com\.android\.application|android\.application/.test(source)) {
+        return { module: modulePath, path, name }
       }
     }
   }
@@ -273,8 +300,8 @@ function detectApp(dir) {
   const gradle = gradleAppModule(dir)
   if (gradle) {
     return {
-      app: join(gradle.module, "build", "outputs", "apk", "debug", `${gradle.name}-debug.apk`),
-      note: `expected APK for Gradle module "${gradle.module}"; build it before the first run`,
+      app: join(gradle.path, "build", "outputs", "apk", "debug", `${gradle.name}-debug.apk`),
+      note: `the workflow builds it with ./gradlew ${gradleTask(gradle)}; build it locally before a local run`,
     }
   }
   return { app: null, note: null }
@@ -305,7 +332,10 @@ function detectStack(dir) {
   }
   const gradle = read(join(dir, "settings.gradle.kts")) ?? read(join(dir, "settings.gradle"))
   if (gradle) {
-    return { stack: "gradle", command: ["./gradlew", "test"] }
+    // `./gradlew test` runs JVM unit tests on the CI runner and never touches
+    // the device. With no suite to name, the built-in smoke test is the honest
+    // default: open the app on the device and check it stays up.
+    return { stack: "gradle", command: null }
   }
   return { stack: null, command: null }
 }
@@ -332,7 +362,7 @@ function detectReport(dir, stack, command) {
   if (stack === "gradle") {
     return {
       report: null,
-      note: "Gradle's reports in build/test-results are attached automatically",
+      note: "runs the smoke test; for your Appium suite set \"command\" (it gets SPAWNDROID_WD_URL)",
     }
   }
   void command
@@ -341,7 +371,7 @@ function detectReport(dir, stack, command) {
 
 /** Setup steps the generated workflow needs before running the tests. */
 function setupSteps(dir, stack) {
-  if (stack === "maven" || stack === "gradle") {
+  if (stack === "maven") {
     return [
       {
         uses: "actions/setup-java@v4",
@@ -380,15 +410,37 @@ export function detectProject(dir) {
   const app = detectApp(dir)
   const { stack, command } = detectStack(dir)
   const report = detectReport(dir, stack, command)
+  const gradle = stack === "gradle" ? gradleAppModule(dir) : null
   return {
     stack,
     app: app.app,
     appNote: app.note,
     command,
+    smoke: stack === "gradle" ? DEFAULT_SMOKE_SECONDS : null,
     report: report.report,
     reportNote: report.note,
+    // The Android build the workflow runs before the device, as the console's
+    // GitHub setup does: the PR's own APK, not a stale one.
+    build: gradle ? { task: gradleTask(gradle), jdk: 17 } : null,
     setup: setupSteps(dir, stack),
   }
+}
+
+function gradleTask(gradle) {
+  return `:${gradle.module}:assembleDebug`
+}
+
+/**
+ * Seconds `run` waits for a busy runner: the flag, else
+ * SPAWNDROID_WAIT_FOR_RUNNER, else 600 on GitHub Actions (a parallel matrix
+ * would otherwise fail every leg past the plan's runners) and 0 elsewhere.
+ * NaN for a value that is not whole seconds.
+ */
+export function waitForRunnerSeconds(flag, env = process.env) {
+  const named = flag ?? env.SPAWNDROID_WAIT_FOR_RUNNER?.trim() ?? ""
+  if (named === "") return env.GITHUB_ACTIONS === "true" ? CI_WAIT_FOR_RUNNER_SECONDS : 0
+  const seconds = Number(named)
+  return Number.isInteger(seconds) && seconds >= 0 ? seconds : Number.NaN
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,28 +458,59 @@ function stepLines(step) {
     }
     return lines
   }
+  if (!step.name) return [`      - run: ${step.run}`]
   return [`      - name: ${step.name}`, `        run: ${step.run}`]
 }
 
-export function workflowText({ setup, version, specFile = SPEC_FILE }) {
+/**
+ * GitHub gives pull requests from forks no repository secrets, so the step
+ * that talks to Spawndroid runs only for branches of the repository itself.
+ */
+const SAME_REPO = "github.event.pull_request.head.repo.full_name == github.repository"
+const FORK = "github.event.pull_request.head.repo.full_name != github.repository"
+
+/**
+ * The workflow `init` writes. The console's GitHub setup renders the same
+ * file (apps/app/lib/ci-files.ts in the monorepo): both are pinned to
+ * test/fixtures/workflow-gradle.yml, byte for byte, so change them together.
+ */
+export function workflowText({ setup = [], build = null, version, specFile = SPEC_FILE }) {
   const lines = [
     "name: spawndroid",
     "on:",
     "  pull_request:",
-    "",
+    // A new push to the pull request cancels its older run; the CLI tears the
+    // device down on the cancel, so the minutes stop with it.
+    "concurrency:",
+    "  group: spawndroid-${{ github.event.pull_request.number || github.ref }}",
+    "  cancel-in-progress: true",
     "jobs:",
     "  test:",
     "    runs-on: ubuntu-latest",
     "    timeout-minutes: 30",
     "    steps:",
-    "      - uses: actions/checkout@v4",
+    "      - uses: actions/checkout@v7",
   ]
-  for (const step of setup ?? []) lines.push(...stepLines(step))
+  const steps = build
+    ? [
+        {
+          uses: "actions/setup-java@v6",
+          with: { distribution: "temurin", "java-version": build.jdk },
+        },
+        { uses: "gradle/actions/setup-gradle@v6" },
+        { run: `./gradlew ${build.task}` },
+      ]
+    : setup
+  for (const step of steps) lines.push(...stepLines(step))
   lines.push(
-    "      - name: Run Android tests",
-    `        run: npx --yes spawndroid@${version} run --config ${specFile}`,
-    "        env:",
-    "          SPAWNDROID_API_KEY: ${{ secrets.SPAWNDROID_API_KEY }}",
+    `      - uses: spawndroid/cli@v${version}`,
+    `        if: ${SAME_REPO}`,
+    "        with:",
+    "          api-key: ${{ secrets.SPAWNDROID_API_KEY }}",
+    ...(specFile === SPEC_FILE ? [] : [`          config: ${specFile}`]),
+    "      - name: Pull request from a fork",
+    `        if: ${FORK}`,
+    '        run: echo "::notice::Pull requests from forks get no repository secrets, so Spawndroid skipped this one. Push the branch to ${{ github.repository }}, or a maintainer can re-run it from a branch there."',
     ""
   )
   return lines.join("\n")

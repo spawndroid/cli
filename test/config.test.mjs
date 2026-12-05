@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -10,6 +10,8 @@ import {
   parseSpec,
   specText,
   parseSeconds,
+  waitForRunnerSeconds,
+  workflowText,
 } from "../src/config.mjs"
 
 function dir() {
@@ -154,4 +156,83 @@ test("anything else is refused instead of becoming NaN", () => {
   for (const raw of ["", "0", "-5", "1.5", "10 m", "1m30s", "ten", "10d", "NaN", "Infinity", "1e3", undefined, null]) {
     assert.equal(parseSeconds(raw), null, String(raw))
   }
+})
+
+function gradleApp(root) {
+  mkdirSync(join(root, "app"), { recursive: true })
+  writeFileSync(join(root, "settings.gradle.kts"), 'include(":app")')
+  writeFileSync(join(root, "app", "build.gradle.kts"), 'plugins { id("com.android.application") }')
+}
+
+test("a Gradle app gets a built APK and the smoke test, not ./gradlew test", () => {
+  const root = dir()
+  gradleApp(root)
+  const detected = detectProject(root)
+  assert.equal(detected.stack, "gradle")
+  // ./gradlew test runs JVM unit tests on the CI runner and never touches the
+  // device; the smoke test opens the app on it and checks it stays up.
+  assert.equal(detected.command, null)
+  assert.equal(detected.smoke, 30)
+  assert.deepEqual(detected.build, { task: ":app:assembleDebug", jdk: 17 })
+  assert.equal(detected.app, join("app", "build", "outputs", "apk", "debug", "app-debug.apk"))
+})
+
+test("a nested Gradle module builds by its Gradle path", () => {
+  const root = dir()
+  mkdirSync(join(root, "apps", "phone"), { recursive: true })
+  writeFileSync(join(root, "settings.gradle"), "include ':apps:phone'\ninclude(':apps:phone')")
+  writeFileSync(join(root, "apps", "phone", "build.gradle"), "apply plugin: 'com.android.application'")
+  const detected = detectProject(root)
+  assert.deepEqual(detected.build, { task: ":apps:phone:assembleDebug", jdk: 17 })
+  assert.equal(
+    detected.app,
+    join("apps", "phone", "build", "outputs", "apk", "debug", "phone-debug.apk")
+  )
+})
+
+test("a spec may run the smoke test instead of a command", () => {
+  const spec = parseSpec(`version: 1
+app: app/build/outputs/apk/debug/app-debug.apk
+smoke: 30
+`)
+  assert.deepEqual(spec.command, [])
+  assert.equal(spec.smoke, 30)
+  assert.deepEqual(parseSpec(specText(spec)), spec)
+  assert.throws(() => parseSpec("version: 1\napp: a.apk\n"), /"command" is required/)
+  assert.throws(() => parseSpec("version: 1\napp: a.apk\nsmoke: 5\n"), /"smoke"/)
+  assert.throws(
+    () => parseSpec("version: 1\napp: a.apk\ncommand: mvn test\nsmoke: 30\n"),
+    /either/
+  )
+})
+
+test("the Gradle workflow matches the shared template byte for byte", () => {
+  // The console renders the same file (apps/app/lib/ci-files.ts); both repos
+  // pin it to an identical fixture so the two cannot drift.
+  const golden = readFileSync(new URL("./fixtures/workflow-gradle.yml", import.meta.url), "utf8")
+  assert.equal(
+    workflowText({ build: { task: ":app:assembleDebug", jdk: 17 }, version: "0.0.0" }),
+    golden
+  )
+})
+
+test("every generated workflow cancels a superseded run of the same pull request", () => {
+  for (const setup of [[], [{ uses: "actions/setup-node@v4", with: { "node-version": "22" } }]]) {
+    const yaml = workflowText({ setup, version: "1.2.3" })
+    assert.match(
+      yaml,
+      /\nconcurrency:\n {2}group: spawndroid-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\n {2}cancel-in-progress: true\n/
+    )
+    assert.match(yaml, /uses: spawndroid\/cli@v1\.2\.3/)
+  }
+})
+
+test("--wait-for-runner defaults to 600s on GitHub Actions, 0 elsewhere", () => {
+  assert.equal(waitForRunnerSeconds(undefined, {}), 0)
+  assert.equal(waitForRunnerSeconds(undefined, { GITHUB_ACTIONS: "true" }), 600)
+  assert.equal(waitForRunnerSeconds("0", { GITHUB_ACTIONS: "true" }), 0)
+  assert.equal(waitForRunnerSeconds(undefined, { GITHUB_ACTIONS: "true", SPAWNDROID_WAIT_FOR_RUNNER: "45" }), 45)
+  // The Action passes an empty input through: still the CI default.
+  assert.equal(waitForRunnerSeconds(undefined, { GITHUB_ACTIONS: "true", SPAWNDROID_WAIT_FOR_RUNNER: "" }), 600)
+  assert.ok(Number.isNaN(waitForRunnerSeconds("soon", {})))
 })

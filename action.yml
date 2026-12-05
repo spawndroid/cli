@@ -65,9 +65,11 @@ inputs:
     required: false
     default: https://app.spawndroid.io
   wait-for-runner:
-    description: Seconds to wait for a busy parallel runner to free up before failing. 0 fails at once.
+    description: >-
+      Seconds to wait for a busy parallel runner to free up before failing.
+      Empty waits 600 on GitHub Actions; 0 fails at once.
     required: false
-    default: "0"
+    default: ""
   version:
     description: >-
       A published CLI version to run instead of the one that ships with this
