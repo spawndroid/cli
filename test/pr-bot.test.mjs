@@ -307,3 +307,19 @@ test("the duplicate leg reads as its own run and keeps its 0.3.0 section", async
   assert.equal(section.key, "device|crash-faultlab-crash.apk-2|app.apk", "the key 0.3.0 wrote");
   assert.match(section.body, /· crash · faultlab-crash\.apk · dup 2 · app\.apk ·/);
 });
+
+test("classify: a cancelled run is cancelled, never a failure", () => {
+  const out = classify({ exitCode: 143, result: "cancelled", sessionId: "s" }, { fault: null }, "command");
+  assert.equal(out.status, "cancelled");
+});
+
+test("a cancelled run's comment says it was stopped", async () => {
+  const h = harness({
+    env: prEvent(),
+    outcome: { exitCode: 130, result: "cancelled", sessionId: "sess_1", runUrl: "https://c/dashboard/runs/sess_1" },
+  });
+  const out = await h.go();
+  assert.equal(out.exitCode, 130);
+  assert.match(h.sections.at(-1).body, /Cancelled/);
+  assert.doesNotMatch(h.sections.at(-1).body, /Failed/);
+});

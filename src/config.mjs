@@ -34,6 +34,32 @@ export class SpecError extends Error {
 }
 
 /** `/sdcard` or a directory under it. Mirrors the console's device-path rule. */
+const DURATION = /^(\d+)([smh]?)$/i
+const UNIT_SECONDS = { "": 1, s: 1, m: 60, h: 3600 }
+
+/**
+ * A `--timeout` value in whole seconds: `600`, `600s`, `10m` or `1h`. Null
+ * for anything else (zero, a fraction, `10 minutes`), so a caller fails fast
+ * instead of comparing a deadline against NaN forever.
+ */
+export function parseSeconds(raw) {
+  if (typeof raw !== "string") return null
+  const match = DURATION.exec(raw.trim())
+  if (!match) return null
+  const seconds = Number(match[1]) * UNIT_SECONDS[match[2].toLowerCase()]
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null
+}
+
+/** `--timeout` for a run or a spec: within the spec's own 1 to 3600 seconds. */
+export const TIMEOUT_FLAG_ERROR =
+  "--timeout must be seconds (or 10m, 1h) between 1 and 3600"
+
+/** The run timeout a flag asks for, or null when it is not a valid one. */
+export function runTimeoutFlag(raw) {
+  const seconds = parseSeconds(raw)
+  return seconds !== null && seconds <= 3600 ? seconds : null
+}
+
 export function devicePath(input) {
   if (typeof input !== "string") return null
   if (input.includes("\0") || input.includes("\\")) return null

@@ -50,6 +50,7 @@ function plainReason(code) {
 
 /** The comment's status for a finished `executeRun`, with the console's ended read. */
 export function classify(outcome, ended, mode) {
+  if (outcome.result === "cancelled") return { status: "cancelled", reason: null, fault: null };
   if (outcome.exitCode === EXIT_INFRA) {
     const code = outcome.errorCode ?? ended?.errorCode ?? null;
     if (MINUTES_CODES.has(code)) return { status: "minutes_out", reason: null, fault: null };

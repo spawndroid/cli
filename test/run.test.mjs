@@ -26,6 +26,9 @@ async function startConsole({
   readyFailures = 0,
   readyPackage = "com.example",
   workspace = null,
+  readyAfter = 1,
+  endHangs = false,
+  createHeaders = {},
 } = {}) {
   const state = {
     creates: [],
@@ -35,7 +38,7 @@ async function startConsole({
     puts: [],
     commits: [],
     gets: 0,
-    readyAfter: 1,
+    readyAfter,
     events: [],
     createFailures,
     createCode,
@@ -56,8 +59,8 @@ async function startConsole({
         return null;
       }
     };
-    const send = (status, body) => {
-      response.writeHead(status, { "Content-Type": "application/json" });
+    const send = (status, body, headers = {}) => {
+      response.writeHead(status, { "Content-Type": "application/json", ...headers });
       response.end(JSON.stringify(body));
     };
 
@@ -73,11 +76,15 @@ async function startConsole({
         key: request.headers["idempotency-key"],
       });
       if (state.creates.length <= state.createFailures) {
-        return send(state.createStatus, {
-          code: state.createCode,
-          detail: "not now",
-          ...createBody,
-        });
+        return send(
+          state.createStatus,
+          {
+            code: state.createCode,
+            detail: "not now",
+            ...createBody,
+          },
+          createHeaders,
+        );
       }
       return send(201, {
         sessionId: "sess_1",
@@ -115,6 +122,7 @@ async function startConsole({
     ) {
       state.events.push("end");
       state.ends.push(json());
+      if (endHangs) return; // never answers: the cancel cap must not wait on it
       return send(200, { ok: true });
     }
     if (
@@ -152,7 +160,13 @@ async function startConsole({
 
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   state.root = `http://127.0.0.1:${server.address().port}`;
-  state.close = () => new Promise((done) => server.close(done));
+  state.close = () =>
+    new Promise((done) => {
+      server.close(done);
+      // A cancelled run in a test keeps polling (its injected exit does not end
+      // the process), and a hanging close holds its socket open.
+      server.closeAllConnections();
+    });
   return state;
 }
 
@@ -1007,4 +1021,258 @@ test("an upload answer without a build (an older console) names only the app", a
   });
   assert.equal(fields.artifactId, "app");
   assert.equal("versionCode" in fields, false);
+});
+
+/* ── Cancellation (SIGINT / SIGTERM) ──────────────────────────────────────── */
+
+// A GitHub Actions cancel sends SIGINT, then SIGTERM, then SIGKILL ~10s later.
+// The run must close its device as `cancelled` inside that window and exit
+// 130/143, never 2: CI retry wrappers retry exit 2.
+
+async function until(check, ms = 5_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((done) => setTimeout(done, 5));
+  }
+}
+
+function cancellableRun(consoleState, overrides = {}) {
+  const exits = [];
+  const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+  const run = executeRun({
+    spec: baseSpec({ timeout: 2 }),
+    specDir: mkdtempSync(join(tmpdir(), "spawndroid-cancel-")),
+    api,
+    log: quiet,
+    ...fast,
+    exit: (code) => exits.push(code),
+    ...overrides,
+  });
+  return { exits, run };
+}
+
+for (const [signal, code] of [
+  ["SIGTERM", 143],
+  ["SIGINT", 130],
+]) {
+  test(`${signal} while waiting for the device closes it as cancelled and exits ${code}`, async () => {
+    const consoleState = await startConsole({ readyAfter: Infinity });
+    try {
+      const { exits, run } = cancellableRun(consoleState);
+      await until(() => consoleState.gets >= 1);
+      process.emit(signal, signal);
+      await until(() => exits.length > 0);
+
+      assert.deepEqual(exits, [code]);
+      assert.equal(consoleState.ends.length, 1);
+      assert.equal(consoleState.ends[0].result, "cancelled");
+      assert.equal(consoleState.ends[0].command.signal, signal);
+      run.catch(() => {});
+    } finally {
+      await consoleState.close();
+    }
+  });
+}
+
+test("a cancel never waits on a close that hangs past its cap", async () => {
+  const consoleState = await startConsole({ readyAfter: Infinity, endHangs: true });
+  try {
+    const { exits, run } = cancellableRun(consoleState, { cancelTeardownMs: 50 });
+    await until(() => consoleState.gets >= 1);
+    const started = Date.now();
+    process.emit("SIGTERM", "SIGTERM");
+    await until(() => exits.length > 0);
+
+    assert.deepEqual(exits, [143]);
+    assert.ok(Date.now() - started < 2_000, "exited within the cap");
+    assert.equal(consoleState.ends.length, 1);
+    run.catch(() => {});
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("a second signal exits at once", async () => {
+  const consoleState = await startConsole({ readyAfter: Infinity, endHangs: true });
+  try {
+    const { exits, run } = cancellableRun(consoleState, { cancelTeardownMs: 60_000 });
+    await until(() => consoleState.gets >= 1);
+    process.emit("SIGINT", "SIGINT");
+    await until(() => consoleState.ends.length === 1);
+    process.emit("SIGTERM", "SIGTERM");
+    await until(() => exits.length > 0);
+
+    assert.deepEqual(exits, [143]);
+    run.catch(() => {});
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("a signal before any session exists exits without a close", async () => {
+  const consoleState = await startConsole({
+    createFailures: 99,
+    createStatus: 503,
+    createCode: "UPSTREAM_UNAVAILABLE",
+  });
+  try {
+    const { exits, run } = cancellableRun(consoleState, { retryDelayMs: 1_000 });
+    await until(() => consoleState.creates.length >= 1);
+    process.emit("SIGINT", "SIGINT");
+    await until(() => exits.length > 0);
+
+    assert.deepEqual(exits, [130]);
+    assert.equal(consoleState.ends.length, 0);
+    run.catch(() => {});
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("a signal during the test command is forwarded, then the run is cancelled", async () => {
+  const consoleState = await startConsole();
+  const dir = mkdtempSync(join(tmpdir(), "spawndroid-cancel-"));
+  try {
+    const exits = [];
+    const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+    const run = executeRun({
+      spec: baseSpec({
+        command: [
+          process.execPath,
+          "-e",
+          "require('node:fs').writeFileSync('started', '1'); setTimeout(() => {}, 30_000)",
+        ],
+      }),
+      specDir: dir,
+      api,
+      log: quiet,
+      ...fast,
+      exit: (code) => exits.push(code),
+    });
+    await until(() => {
+      try {
+        return readFileSync(join(dir, "started"), "utf8") === "1";
+      } catch {
+        return false;
+      }
+    });
+    process.emit("SIGINT", "SIGINT");
+    const outcome = await run;
+
+    assert.equal(outcome.exitCode, 130);
+    assert.equal(outcome.result, "cancelled");
+    assert.equal(consoleState.ends.length, 1);
+    assert.equal(consoleState.ends[0].result, "cancelled");
+    // The command's own exit path returns the code; nothing calls exit early.
+    assert.deepEqual(exits, []);
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("signal handlers are removed when the run ends", async () => {
+  const consoleState = await startConsole();
+  try {
+    const before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const { run } = cancellableRun(consoleState);
+    await run;
+    assert.deepEqual(
+      [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")],
+      before
+    );
+  } finally {
+    await consoleState.close();
+  }
+});
+
+/* ── 409 in_progress: the first create is still running (P1-5) ────────────── */
+
+test("a create still in progress is retried with the same key, honouring Retry-After", async () => {
+  const consoleState = await startConsole({
+    createFailures: 4,
+    createStatus: 409,
+    createCode: "CONFLICT",
+    createBody: { legacyCode: "in_progress" },
+    createHeaders: { "retry-after": "7" },
+  });
+  try {
+    const sleeps = [];
+    const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+    const outcome = await executeRun({
+      spec: baseSpec(),
+      specDir: mkdtempSync(join(tmpdir(), "spawndroid-409-")),
+      api,
+      log: quiet,
+      ...fast,
+      // More in-progress answers than capacity attempts: they do not count.
+      maxAttempts: 2,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    assert.equal(outcome.exitCode, 0);
+    assert.equal(consoleState.creates.length, 5);
+    assert.equal(new Set(consoleState.creates.map((create) => create.key)).size, 1);
+    assert.deepEqual(sleeps.slice(0, 4), [7_000, 7_000, 7_000, 7_000]);
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("an in-progress create without Retry-After waits the console's 5s", async () => {
+  const consoleState = await startConsole({
+    createFailures: 1,
+    createStatus: 409,
+    createCode: "CONFLICT",
+    createBody: { legacyCode: "in_progress" },
+  });
+  try {
+    const sleeps = [];
+    const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+    const outcome = await executeRun({
+      spec: baseSpec(),
+      specDir: mkdtempSync(join(tmpdir(), "spawndroid-409-")),
+      api,
+      log: quiet,
+      ...fast,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    assert.equal(outcome.exitCode, 0);
+    assert.equal(sleeps[0], 5_000);
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("another 409 (a settled key) is still a hard failure", async () => {
+  const consoleState = await startConsole({
+    createFailures: 1,
+    createStatus: 409,
+    createCode: "CONFLICT",
+    createBody: { legacyCode: "idempotency" },
+  });
+  try {
+    const api = createApi({ baseUrl: consoleState.root, apiKey: "test", serverErrorRetryMs: 0 });
+    const outcome = await executeRun({
+      spec: baseSpec(),
+      specDir: mkdtempSync(join(tmpdir(), "spawndroid-409-")),
+      api,
+      log: quiet,
+      ...fast,
+    });
+    assert.equal(outcome.exitCode, 2);
+    assert.equal(consoleState.creates.length, 1);
+  } finally {
+    await consoleState.close();
+  }
+});
+
+test("the job summary names a cancelled run as cancelled", () => {
+  const md = jobSummary({ result: "cancelled", runUrl: "https://c/dashboard/runs/s", workspace: null });
+  assert.match(md, /Cancelled/);
+  assert.doesNotMatch(md, /Failed/);
 });

@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.3.1
+      - uses: spawndroid/cli@v0.3.2
         id: spawndroid
         with:
           api-key: ${{ secrets.SPAWNDROID_API_KEY }}
@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./gradlew assembleDebug
-      - uses: spawndroid/cli@v0.3.1
+      - uses: spawndroid/cli@v0.3.2
         with: { api-key: "${{ secrets.SPAWNDROID_API_KEY }}", app: "app/build/outputs/apk/debug/*.apk" }
 ```
 
@@ -176,7 +176,11 @@ Exported to the command:
 The build is installed before your command runs — never set `appium:app`.
 
 Exit codes: `0` tests passed, `1` tests failed, `2` infrastructure or setup
-failed. CI retry logic can key off that instead of re-running real failures.
+failed, `130`/`143` cancelled by SIGINT/SIGTERM (the device is closed as
+cancelled first). CI retry logic can key off that instead of re-running real
+failures or cancelled runs.
+
+`--timeout` takes seconds or a unit: `600`, `600s`, `10m`, `1h`.
 
 ## GitHub Actions
 
