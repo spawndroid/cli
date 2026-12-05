@@ -3,7 +3,8 @@
  *
  * Every failure path funnels through one teardown so a device is never left
  * billing because the command threw. Exit codes are part of the contract:
- *   0 tests passed, 1 tests failed, 2 infrastructure or setup failed.
+ *   0 tests passed, 1 tests failed, 2 infrastructure or setup failed,
+ *   130/143 cancelled by SIGINT/SIGTERM.
  */
 
 import { spawn } from "node:child_process";
@@ -21,6 +22,17 @@ import { lastErrorLine, outputTail, parseTestSummary } from "./summary.mjs";
 export const EXIT_PASSED = 0;
 export const EXIT_TESTS_FAILED = 1;
 export const EXIT_INFRA = 2;
+/**
+ * A cancelled run exits 128 + the signal number, like a shell, and never 2:
+ * CI retry wrappers retry exit 2, and a person's cancel must not re-run.
+ */
+export const EXIT_CANCELLED = { SIGINT: 130, SIGTERM: 143 };
+
+/**
+ * How long a cancel waits for the device to close. GitHub Actions follows its
+ * SIGINT with SIGTERM and then SIGKILL about 10 seconds later.
+ */
+const CANCEL_TEARDOWN_MS = 5_000;
 
 export { InfraError };
 
@@ -103,6 +115,23 @@ const PLAN_CODES = new Set([
  * one 502/503/504 while the control plane catches up must not fail the run.
  */
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * `409 in_progress`: a create with this Idempotency-Key is still running on
+ * the console (the first request died mid-start and the retry overtook it).
+ * Ask again with the same key; it is neither a failure nor a capacity attempt.
+ */
+const IN_PROGRESS_DEFAULT_MS = 5_000;
+const IN_PROGRESS_MIN_MS = 1_000;
+const IN_PROGRESS_MAX_MS = 30_000;
+const IN_PROGRESS_BUDGET_MS = 5 * 60_000;
+
+function isInProgress(error) {
+  return (
+    error?.status === 409 &&
+    (error.legacyCode === "in_progress" || error.code === "in_progress")
+  );
+}
 
 /** Transport failures (status 0) count as transient too. */
 function isTransient(error) {
@@ -241,7 +270,8 @@ export function sessionEnv(view, appSlug, sessionId, createView) {
  */
 export function jobSummary({ result, runUrl, workspace }) {
   if (!runUrl) return null;
-  const verdict = result === "passed" ? "✅ Passed" : "❌ Failed";
+  const verdict =
+    result === "passed" ? "✅ Passed" : result === "cancelled" ? "⚪ Cancelled" : "❌ Failed";
   const lines = ["### Spawndroid", "", `**${verdict}** · [Open the run](${runUrl})`];
   if (workspace) lines.push("", `Workspace: **${workspace.name}** (\`${workspace.slug}\`)`);
   return `${lines.join("\n")}\n`;
@@ -261,6 +291,9 @@ export async function executeRun({
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
   now = () => Date.now(),
   spawnImpl = spawn,
+  /** Ends the process on a cancel outside the test command (a test seam). */
+  exit = (code) => process.exit(code),
+  cancelTeardownMs = CANCEL_TEARDOWN_MS,
 }) {
   let sessionId = null;
   let workspace = null;
@@ -289,11 +322,36 @@ export async function executeRun({
     }
   };
 
-  const forward = (signal) => {
-    if (childRef.current) childRef.current.kill(signal);
+  /** The signal that cancelled the run, once one arrives. */
+  let cancelledBy = null;
+  const cancelCommand = () => ({
+    command: { stage, exitCode: null, signal: cancelledBy, lastErrorLine: null },
+  });
+  /** Close the device as cancelled, but never wait past the cap. */
+  const cancelTeardown = () =>
+    Promise.race([
+      teardown("cancelled", cancelCommand()),
+      new Promise((done) => setTimeout(done, cancelTeardownMs).unref?.()),
+    ]);
+
+  // First signal: during the test command, hand it to the command and let its
+  // exit path close the run as cancelled. Anywhere else (upload, create,
+  // waiting for the device) nothing would ever notice, so close the device
+  // here and exit. A second signal exits at once.
+  const onSignal = (signal) => {
+    const code = EXIT_CANCELLED[signal] ?? EXIT_INFRA;
+    if (cancelledBy) return exit(code);
+    cancelledBy = signal;
+    if (childRef.current) {
+      log(`${signal}: stopping the test command`);
+      childRef.current.kill(signal);
+      return;
+    }
+    log(`${signal}: cancelling the run${sessionId ? ` and closing ${sessionId}` : ""}`);
+    void cancelTeardown().finally(() => exit(code));
   };
-  process.on("SIGINT", forward);
-  process.on("SIGTERM", forward);
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 
   try {
     // Name the destination first: a key made in another workspace uploads
@@ -401,6 +459,20 @@ export async function executeRun({
       childRef,
     });
 
+    if (cancelledBy) {
+      await cancelTeardown();
+      log(`error: the run was cancelled (${cancelledBy})`);
+      return {
+        exitCode: EXIT_CANCELLED[cancelledBy] ?? EXIT_INFRA,
+        sessionId,
+        result: "cancelled",
+        runUrl: runUrl(sessionId),
+        workspace,
+        closed,
+        errorCode: null,
+      };
+    }
+
     if (spawnError || signal) {
       const why = spawnError
         ? "the test command could not start"
@@ -489,8 +561,8 @@ export async function executeRun({
       errorCode: infra.code ?? null,
     };
   } finally {
-    process.off("SIGINT", forward);
-    process.off("SIGTERM", forward);
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
 }
 
@@ -545,10 +617,23 @@ async function createWithCapacityRetry({
   // refusal settles the key as failed, so waiting for a runner needs a new one.
   let idempotencyKey = `spawndroid-${randomUUID()}`;
   const runnerDeadline = now() + waitForRunnerSeconds * 1000;
+  let inProgressDeadline = null;
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await api.createSession(fields, idempotencyKey);
     } catch (error) {
+      if (isInProgress(error)) {
+        inProgressDeadline ??= now() + IN_PROGRESS_BUDGET_MS;
+        if (now() >= inProgressDeadline) throw toInfra(error);
+        const delay = Math.min(
+          IN_PROGRESS_MAX_MS,
+          Math.max(IN_PROGRESS_MIN_MS, error.retryAfterMs ?? IN_PROGRESS_DEFAULT_MS),
+        );
+        log(`the device is still being created; asking again in ${formatSeconds(delay / 1000)}`);
+        await sleep(delay);
+        attempt -= 1;
+        continue;
+      }
       if (isRunnerLimit(error)) {
         for (const line of runnerLimitMessage(error.body, { baseUrl: api.baseUrl, now: now() })) {
           log(line);

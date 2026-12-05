@@ -9,6 +9,7 @@ import {
   detectProject,
   parseSpec,
   specText,
+  parseSeconds,
 } from "../src/config.mjs"
 
 function dir() {
@@ -134,4 +135,23 @@ test("detects a built APK in a Gradle module", () => {
   writeFileSync(join(root, "app", "build.gradle.kts"), 'plugins { id("com.android.application") }')
   const detected = detectProject(root)
   assert.equal(detected.app, join("app", "build", "outputs", "apk", "debug", "app-debug.apk"))
+})
+
+test("a duration is seconds, or a number with s, m or h", () => {
+  for (const [raw, seconds] of [
+    ["600", 600],
+    ["600s", 600],
+    ["10m", 600],
+    ["1h", 3600],
+    [" 90 ", 90],
+    ["2M", 120],
+  ]) {
+    assert.equal(parseSeconds(raw), seconds, raw)
+  }
+})
+
+test("anything else is refused instead of becoming NaN", () => {
+  for (const raw of ["", "0", "-5", "1.5", "10 m", "1m30s", "ten", "10d", "NaN", "Infinity", "1e3", undefined, null]) {
+    assert.equal(parseSeconds(raw), null, String(raw))
+  }
 })

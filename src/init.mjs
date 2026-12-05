@@ -10,7 +10,9 @@ import { createInterface } from "node:readline/promises"
 import {
   DEFAULT_TIMEOUT_SECONDS,
   SpecError,
+  TIMEOUT_FLAG_ERROR,
   detectProject,
+  runTimeoutFlag,
   specText,
   workflowText,
 } from "./config.mjs"
@@ -54,12 +56,13 @@ export async function runInit({
   const command = commandValue ?? (await ask("Test command (e.g. mvn test)", null))
   const report = flags.report ?? detection.report ?? ""
   const profile = flags.profile ?? ""
-  const timeout = flags.timeout ? Number(flags.timeout) : DEFAULT_TIMEOUT_SECONDS
+  const timeout =
+    flags.timeout === undefined ? DEFAULT_TIMEOUT_SECONDS : runTimeoutFlag(flags.timeout)
 
   const problems = []
   if (!app) problems.push("an APK path is required — pass --app <path>")
   if (!command) problems.push('a test command is required — pass --command "mvn test"')
-  if (!Number.isInteger(timeout) || timeout <= 0) problems.push("--timeout must be whole seconds")
+  if (timeout === null) problems.push(TIMEOUT_FLAG_ERROR)
   if (problems.length) throw new SpecError(problems)
 
   const spec = {
