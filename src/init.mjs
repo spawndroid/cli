@@ -60,8 +60,8 @@ export async function runInit({
     flags.timeout === undefined ? DEFAULT_TIMEOUT_SECONDS : runTimeoutFlag(flags.timeout)
 
   const problems = []
-  if (!app) problems.push("an APK path is required — pass --app <path>")
-  if (!command) problems.push('a test command is required — pass --command "mvn test"')
+  if (!app) problems.push("an APK path is required; pass --app <path>")
+  if (!command) problems.push('a test command is required; pass --command "mvn test"')
   if (timeout === null) problems.push(TIMEOUT_FLAG_ERROR)
   if (problems.length) throw new SpecError(problems)
 
@@ -83,7 +83,7 @@ export async function runInit({
   if (detection.reportNote) stderr(`note: ${detection.reportNote}`)
 
   if (existsSync(configPath) && !flags.force) {
-    throw new SpecError([`${configPath} already exists — pass --force to overwrite`])
+    throw new SpecError([`${configPath} already exists; pass --force to overwrite`])
   }
   writeFileSync(configPath, specText(spec))
   stdout(`wrote ${configPath}`)
@@ -91,7 +91,7 @@ export async function runInit({
   if (flags.workflow !== false) {
     const workflowPath = join(dir, WORKFLOW_PATH)
     if (existsSync(workflowPath) && !flags.force) {
-      stderr(`note: ${WORKFLOW_PATH} already exists — left untouched (use --force to rewrite)`)
+      stderr(`note: ${WORKFLOW_PATH} already exists; left untouched (use --force to rewrite)`)
     } else {
       mkdirSync(join(dir, ".github", "workflows"), { recursive: true })
       writeFileSync(workflowPath, workflowText({ setup: detection.setup, version }))
@@ -101,7 +101,7 @@ export async function runInit({
 
   stdout("")
   stdout("Next:")
-  stdout("  export SPAWNDROID_API_KEY=…   # API & CI/CD → API keys, upload scope")
+  stdout("  export SPAWNDROID_API_KEY=…   # https://app.spawndroid.io/dashboard/settings/api, upload scope")
   stdout("  npx spawndroid check")
   stdout("  npx spawndroid run")
   return 0

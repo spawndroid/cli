@@ -9,7 +9,7 @@ the result along with the JUnit report, logcat and screen recording.
 
 1. Create a free account at [app.spawndroid.io](https://app.spawndroid.io).
    The free tier includes 200 device-minutes a month.
-2. Under **API & CI/CD → API keys**, create a key with the `upload` scope and
+2. Under **Settings → API** (`/dashboard/settings/api`), create a key with the `upload` scope and
    save it as the repository secret `SPAWNDROID_API_KEY`.
 3. Run `npx spawndroid init` locally to write `spawndroid.yaml`, then add:
 
@@ -80,7 +80,7 @@ Node 20 or newer. Nothing to install for a one-off run:
 npx spawndroid run
 ```
 
-Or install it — globally, or as a dev dependency pinned with the project:
+Or install it, globally or as a dev dependency pinned with the project:
 
 ```bash
 npm install --global spawndroid
@@ -91,7 +91,7 @@ npm install --save-dev spawndroid
 
 ```bash
 npx spawndroid init                                  # detect the project, write the spec + workflow
-export SPAWNDROID_API_KEY=spawn_live_…               # API & CI/CD → API keys, upload scope
+export SPAWNDROID_API_KEY=spawn_live_…               # Settings → API, upload scope
 npx spawndroid check                                 # name the walls before the first run
 npx spawndroid run                                   # upload → boot → test → report → teardown
 ```
