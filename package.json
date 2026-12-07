@@ -13,7 +13,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/summary.test.mjs test/spawndroid.test.mjs test/config.test.mjs test/run.test.mjs test/check.test.mjs test/api.test.mjs test/reports.test.mjs test/pr-comment.test.mjs test/github.test.mjs test/smoke.test.mjs test/pr-bot.test.mjs test/apk.test.mjs test/pr-bot-e2e.test.mjs"
+    "test": "node --test test/summary.test.mjs test/spawndroid.test.mjs test/config.test.mjs test/run.test.mjs test/check.test.mjs test/api.test.mjs test/reports.test.mjs test/pr-comment.test.mjs test/github.test.mjs test/smoke.test.mjs test/pr-bot.test.mjs test/apk.test.mjs test/pr-bot-e2e.test.mjs test/schedule.test.mjs"
   },
   "license": "MIT",
   "repository": {

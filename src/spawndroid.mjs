@@ -29,6 +29,7 @@ import { runInit } from "./init.mjs"
 import { EXIT_INFRA, EXIT_PASSED, executeRun, jobSummary, sessionEnv } from "./run.mjs"
 import { resolveApk } from "./apk.mjs"
 import { runPrBot } from "./pr-bot.mjs"
+import { runSchedule } from "./schedule.mjs"
 
 const API_KEY = process.env.SPAWNDROID_API_KEY?.trim()
 const API_URL = (
@@ -51,6 +52,7 @@ Usage:
   spawndroid start --app <slug> [--profile <id>] [--json]
   spawndroid wait <sessionId> [--timeout <seconds>] [--json]
   spawndroid report <sessionId> --result passed|failed
+  spawndroid schedule create|list|pause|resume|delete   (spawndroid schedule for help)
   spawndroid --version
 
 Environment:
@@ -69,6 +71,7 @@ Examples:
   npx spawndroid run
   npx spawndroid run app-debug.apk -- npx wdio run wdio.conf.js
   npx spawndroid run app-debug.apk --comment     # smoke test, result on the PR
+  npx spawndroid schedule create --name nightly --app checkout --daily 09:00 --timezone Europe/Berlin
 `
 
 function fail(message, code = EXIT_INFRA) {
@@ -357,6 +360,15 @@ async function main() {
     await api().endSession(positionals[0], values.result)
     console.log(`reported ${values.result} for ${positionals[0]}`)
     return EXIT_PASSED
+  }
+
+  if (command === "schedule") {
+    // Help needs no key; every other subcommand calls the API.
+    const sub = argv[1]
+    return runSchedule(argv.slice(1), {
+      api: sub && sub !== "help" && sub !== "--help" ? api() : null,
+      consoleUrl: API_URL,
+    })
   }
 
   return fail(`unknown command: ${command}\n\n${HELP}`)

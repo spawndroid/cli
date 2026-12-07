@@ -372,5 +372,35 @@ export function createApi({
         body: xml,
       })
     },
+
+    async listSchedules() {
+      return (await request("/api/v1/schedules")).schedules
+    },
+
+    async createSchedule(fields) {
+      return (
+        await request("/api/v1/schedules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(fields),
+        })
+      ).schedule
+    },
+
+    async updateSchedule(id, fields) {
+      return (
+        await request(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(fields),
+        })
+      ).schedule
+    },
+
+    async deleteSchedule(id) {
+      await request(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      })
+    },
   }
 }
